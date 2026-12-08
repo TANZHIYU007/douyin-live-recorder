@@ -410,47 +410,6 @@ arm64 版，`file $(which ffmpeg)` 确认一下。
 > `build_app.py` 尚未在真机上验证过（开发机是 Windows）。欢迎有 Mac 的朋友试跑
 > 并反馈，尤其是 Chromium 嵌套 `.app` 的签名那一段。
 
-## 代码结构
-
-```
-gui.py                图形界面入口（--selftest 跑环境自检）
-main.py               命令行入口（单房间）
-build_exe.py          打包脚本（Windows，单文件 exe）
-build_app.py          打包脚本（macOS，.app，必须在 Mac 上跑）
-dylive/
-  paths.py            各系统的路径、字体、子进程差异都收在这里
-  proto.py            极简 protobuf 编解码（不依赖 protoc）
-  messages.py         PushFrame/Response 解析 + 业务消息 -> Event
-  room.py             房间信息与拉流地址（enter 接口，失败退回 HTML 解析）
-  browser_hub.py      一个 Chromium 服务所有房间
-  danmaku_browser.py  单房间引擎（hub 的一层包装）
-  danmaku_native.py   直连 WebSocket 引擎
-  video.py            ffmpeg 进程管理
-  preview.py          实时画面预览（独立 ffmpeg -> MJPEG）
-  subtitle.py         弹幕 -> ASS -> 封装进视频（软字幕，不重编码）
-  writers.py          JSONL / XML / 终端输出
-  recorder.py         单房间调度
-  manager.py          多房间调度
-  library.py          本地录像按场次归档
-  processing.py       持久化录后处理队列
-  replay.py           弹幕搜索、分片时间轴和回放定位
-  profiles.py         主播独立录制参数的白名单与校验
-  runtime.py          打包版的内置运行时（尾部载荷解压）
-  selftest.py         环境自检（环境齐不齐）
-  diagnose.py         链路诊断（对着真实直播间，断在哪一环）
-  ui/theme.py         浅色 / 深色调色板 + QSS
-  ui/widgets.py       卡片、指标块、房间行、预览、弹幕表格模型
-  ui/preview_feed.py  预览的解码线程与按帧推送
-  ui/room_details.py  房间数据与本场文件
-  ui/logs.py          总体运行日志与房间日志
-  ui/settings.py      设置页面、主播录制方案与配置落盘
-  ui/library.py       录像库、处理队列和跨场弹幕搜索界面
-  ui/replay.py        视频播放器与同步弹幕列表
-  ui/first_run.py     首次运行的解压进度窗
-  ui/window.py        主窗口（布局间距等常量都集中在文件头部）
-tools/convert.py      jsonl -> ass / xml / txt
-```
-
 ## 开发与回归检查
 
 ```bash
@@ -478,35 +437,6 @@ python -m pytest tests/test_media_integration.py
 
 精简时保留的保护包括：断流重连和重试上限、有界弹幕／预览缓冲、独立输出异常隔离、
 配置原子写入、运行时解压锁和损坏恢复、字幕数量上限及原片替换前的校验。
-
-## 踩过的坑
-
-**Playwright 的 sync API 靠 greenlet 驱动事件派发**，保活循环里如果用
-`threading.Event.wait()` 这种真正的 OS 阻塞，会把调度器饿死 —— 表现为弹幕
-WebSocket 迟迟连不上或干脆收不到帧。必须用 `page.wait_for_timeout()`。同理，
-一个 playwright 对象上的所有调用都得在创建它的那个线程上，所以多房间是靠
-命令队列投递给唯一的浏览器线程，而不是每个房间一个线程。
-
-**从管道读 ffmpeg 输出要用 `read1()`，不能用 `read()`。** `read(n)` 会一直阻塞到
-**凑满 n 个字节**才返回。一帧标清 MJPEG 才一两万字节，凑满 64KB 要等三四帧，而
-预览只保留缓冲区里最后一张完整的图 —— 中间那几帧就这么被丢掉了。实测 ffmpeg
-明明限帧 5fps，界面上真实只有 1.5fps，画面一卡一卡的根源就在这。
-
-**画面按帧推，不要按定时器拉。** 定时器周期和直播源的帧间隔对不上，节奏会忽快
-忽慢；而且同一张图会被反复解码（16ms 轮询下 6 秒白解码 273 次）。现在由
-[preview_feed.py](dylive/ui/preview_feed.py) 在独立线程解码后发 Qt 信号，界面
-线程只剩一次贴图。真实直播间实测 2.3 fps → 31 fps。
-
-**QSS 管不了所有尺寸。** `QSplitter::handle { width }` 写在样式表里对
-QSplitter 无效，必须用 `setHandleWidth()`；结果就是左右两栏之间实际间隙是 0，
-控件贴死在一起。同理，表格列宽要用 `fontMetrics().horizontalAdvance()` 现算再
-加上 QSS 的内边距，写死像素值换个字体或 DPI 就会被截断。
-
-**画面比例交给 Qt 的 heightForWidth**，不要自己在 `resizeEvent` 里改尺寸 ——
-那会和布局系统互相触发，宽度要好几轮才收敛，缩放窗口时肉眼可见地抖。
-
-**弹幕 protobuf 刻意没做强类型 schema**，而是解成 `{字段号: [值]}` 再按需取。
-抖音调整字段编号时，受影响的只有那一个字段，不会整条消息解析失败。
 
 ## 说明
 
