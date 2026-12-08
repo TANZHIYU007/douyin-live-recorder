@@ -53,6 +53,7 @@ class RoomChannel:
                  on_event: Callable[[Event], None],
                  on_room_info: Optional[Callable[[room.RoomInfo], None]] = None):
         self.web_rid = web_rid
+        self.log = logging.LoggerAdapter(log, {"room_id": web_rid})
         self.on_event = on_event
         self.on_room_info = on_room_info
         self.start_time = time.time()
@@ -163,14 +164,14 @@ class BrowserHub:
             try:
                 msgs, _ = messages.decode_frame(data)   # ack 由页面自己发
             except Exception as exc:                    # noqa: BLE001
-                log.debug("解析弹幕帧失败：%s", exc)
+                channel.log.debug("解析弹幕帧失败：%s", exc)
                 continue
             now = time.time()
             for method, payload in msgs:
                 try:
                     ev = messages.build_event(method, payload, now, channel.start_time)
                 except Exception as exc:                # noqa: BLE001
-                    log.debug("解析 %s 失败：%s", method, exc)
+                    channel.log.debug("解析 %s 失败：%s", method, exc)
                     continue
                 if ev is not None:
                     channel.on_event(ev)
@@ -262,22 +263,25 @@ class BrowserHub:
                     page = pages.pop(rid, None)
                     if page is not None:
                         _quietly(page.close)
-                        log.info("[%s] 已关闭页面（剩 %d 个）", rid, len(pages))
+                        log.info("[%s] 已关闭页面（剩 %d 个）", rid, len(pages),
+                                 extra={"room_id": rid})
             except Exception as exc:            # noqa: BLE001 - 单个房间失败不能拖垮 hub
-                log.warning("[%s] %s 失败：%s", rid, action, str(exc).splitlines()[0])
+                log.warning("[%s] %s 失败：%s", rid, action, str(exc).splitlines()[0],
+                            extra={"room_id": rid})
                 if action == "open":
                     self._schedule_retry(rid)
 
     def _schedule_retry(self, rid: str) -> None:
-        if self._channel(rid) is None:
+        channel = self._channel(rid)
+        if channel is None:
             return                              # 已经被移除了，不用管
         count = self._retries.get(rid, 0) + 1
         if count > PAGE_RETRY_LIMIT:
-            log.error("[%s] 页面连续 %d 次打不开，这个房间将没有弹幕", rid, count - 1)
+            channel.log.error("[%s] 页面连续 %d 次打不开，这个房间将没有弹幕", rid, count - 1)
             return
         self._retries[rid] = count
         self._pending[rid] = time.time() + PAGE_RETRY_DELAY
-        log.info("[%s] %.0f 秒后重开页面（第 %d 次）", rid, PAGE_RETRY_DELAY, count)
+        channel.log.info("[%s] %.0f 秒后重开页面（第 %d 次）", rid, PAGE_RETRY_DELAY, count)
 
     def _check_silent(self) -> None:
         """页面开着、却迟迟没挂上弹幕 WebSocket 的房间，喊一嗓子。
@@ -294,7 +298,7 @@ class BrowserHub:
             if now - ch.attached_at < WS_CONNECT_TIMEOUT:
                 continue
             ch.warned = True
-            log.error("[%s] %.0f 秒内没能挂上弹幕 WebSocket，这场大概率一条弹幕都收不到。%s",
+            ch.log.error("[%s] %.0f 秒内没能挂上弹幕 WebSocket，这场大概率一条弹幕都收不到。%s",
                       ch.web_rid, WS_CONNECT_TIMEOUT,
                       BLOCKED_ADVICE if ch.blocked else
                       "画面不受影响，仍在正常录制。")
@@ -321,7 +325,7 @@ class BrowserHub:
         page.on("response", lambda resp: self._on_response(channel, resp))
 
         url = "https://live.douyin.com/%s" % rid
-        log.info("[%s] 打开直播间页面（当前 %d 个）", rid, len(pages))
+        channel.log.info("[%s] 打开直播间页面（当前 %d 个）", rid, len(pages))
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
         self._retries.pop(rid, None)
 
@@ -329,7 +333,7 @@ class BrowserHub:
         blocked = _verify_page(page)
         channel.blocked = blocked
         if blocked:
-            log.error("[%s] 被抖音风控挡在验证页（%s），本场收不到弹幕。%s",
+            channel.log.error("[%s] 被抖音风控挡在验证页（%s），本场收不到弹幕。%s",
                       rid, blocked, BLOCKED_ADVICE)
 
     # -- Playwright 回调 --------------------------------------------------
@@ -337,11 +341,11 @@ class BrowserHub:
     def _on_websocket(self, channel: RoomChannel, ws) -> None:
         if IM_PATH not in ws.url:
             return
-        log.info("[%s] 已挂上弹幕 WebSocket", channel.web_rid)
+        channel.log.info("[%s] 已挂上弹幕 WebSocket", channel.web_rid)
         channel.connected.set()
         ws.on("framereceived", lambda payload: self._on_frame(channel, payload))
-        ws.on("close", lambda _=None: log.info("[%s] 弹幕连接断开（页面会自己重连）",
-                                               channel.web_rid))
+        ws.on("close", lambda _=None: channel.log.info(
+            "[%s] 弹幕连接断开（页面会自己重连）", channel.web_rid))
 
     def _on_frame(self, channel: RoomChannel, payload) -> None:
         if not isinstance(payload, (bytes, bytearray)):
@@ -350,7 +354,7 @@ class BrowserHub:
         try:
             self._frames.put_nowait((channel, bytes(payload)))
         except queue.Full:
-            log.warning("弹幕解码跟不上，丢弃一帧")
+            channel.log.warning("弹幕解码跟不上，丢弃一帧")
 
     def _on_response(self, channel: RoomChannel, resp) -> None:
         if ENTER_PATH not in resp.url or channel.on_room_info is None:
@@ -358,10 +362,10 @@ class BrowserHub:
         try:
             info = room.from_enter_payload(resp.json(), channel.web_rid)
         except Exception as exc:                # noqa: BLE001
-            log.debug("[%s] 读取 enter 响应失败：%s", channel.web_rid, exc)
+            channel.log.debug("[%s] 读取 enter 响应失败：%s", channel.web_rid, exc)
             return
         if info:
-            log.info("[%s] 从页面拿到直播间信息：%s", channel.web_rid, info.describe())
+            channel.log.info("[%s] 从页面拿到直播间信息：%s", channel.web_rid, info.describe())
             channel.on_room_info(info)
 
 

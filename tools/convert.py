@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""把拾光录下来的 .jsonl 弹幕转成别的格式，或补做带弹幕的视频。
+"""把StreamRec 录下来的 .jsonl 弹幕转成别的格式，或补做带弹幕的视频。
 
     python tools/convert.py 某场录像.jsonl --ass            # 生成 ASS 字幕
     python tools/convert.py 某场录像.jsonl --xml --txt
@@ -25,7 +25,7 @@ def to_xml(events, out: Path) -> int:
              '  <chatserver>live.douyin.com</chatserver>\n'
              '  <chatid>0</chatid><mission>0</mission>\n'
              '  <maxlimit>2147483647</maxlimit><state>0</state>\n'
-             '  <source>Lumina</source>\n']
+             '  <source>StreamRec</source>\n']
     for ev in events:
         attr = "%.3f,1,25,16777215,%d,0,%s,%s" % (
             max(0.0, float(ev.get("offset", 0))), int(ev.get("ts", 0)),
@@ -48,7 +48,7 @@ def to_txt(events, out: Path) -> int:
 def main() -> int:
     setup_console()
     setup_logging("INFO")
-    p = argparse.ArgumentParser(description="把拾光录下的 jsonl 弹幕转成其他格式")
+    p = argparse.ArgumentParser(description="把StreamRec 录下的 jsonl 弹幕转成其他格式")
     p.add_argument("jsonl", type=Path)
     p.add_argument("--ass", action="store_true", help="生成 ASS 滚动弹幕字幕")
     p.add_argument("--xml", action="store_true", help="生成 B 站格式 XML")

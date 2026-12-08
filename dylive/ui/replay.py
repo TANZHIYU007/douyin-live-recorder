@@ -5,17 +5,18 @@ from __future__ import annotations
 import bisect
 import threading
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
-                               QDoubleSpinBox, QHeaderView, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSlider, QSplitter, QTableView,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog,
+                               QDoubleSpinBox, QFrame, QHeaderView, QHBoxLayout, QLabel,
+                               QLineEdit, QPlainTextEdit, QPushButton, QSlider,
+                               QSplitter, QTableView, QVBoxLayout)
 
 from ..replay import MAX_EVENTS, Timeline, build_timeline, load_events
 from ..utils import clock
-from .theme import KIND_LABELS
+from .theme import KIND_LABELS, TABLE_ROW_HEIGHT
+from .widgets import Card, ComboBox, ElidedLabel, HelpBadge, fit_dialog_size
 
 
 class EventModel(QAbstractTableModel):
@@ -65,11 +66,6 @@ class ReplayDialog(QDialog):
     def __init__(self, session, task=None, parent=None, *, seek_offset=None, ffmpeg=""):
         super().__init__(parent)
         self.setWindowTitle("弹幕同步回放 · " + session.streamer + " · " + session.title)
-        self.resize(1120, 720)
-        self.setMinimumSize(760, 480)
-        if self.screen():
-            available = self.screen().availableGeometry()
-            self.resize(min(1120, available.width() - 40), min(720, available.height() - 60))
         self.timeline = Timeline()
         self.segment_index = -1
         self._pending_seek = None
@@ -85,6 +81,7 @@ class ReplayDialog(QDialog):
         self.audio.setVolume(.7)
         self.player.setAudioOutput(self.audio)
         self._build()
+        fit_dialog_size(self, QSize(1120, 720), QSize(590, 420))
         self.player.positionChanged.connect(self._position_changed)
         self.player.durationChanged.connect(
             lambda value: self.slider.setRange(0, min(2_147_483_647, max(0, value))))
@@ -92,7 +89,7 @@ class ReplayDialog(QDialog):
         self.player.seekableChanged.connect(lambda _value: self._apply_pending_seek())
         self.player.playbackStateChanged.connect(lambda state: self.play_btn.setText(
             "暂停" if state == QMediaPlayer.PlayingState else "播放"))
-        self.player.errorOccurred.connect(lambda _error, message: self.status.setText(
+        self.player.errorOccurred.connect(lambda _error, message: self._show_status(
             "无法播放此分片：" + message + "。可关闭回放后使用外部播放器。"))
         self.finished.connect(self._close_player)
         # Worker 持有独立 reporter，关闭窗口后不再发送结果，也不跨线程碰控件。
@@ -119,39 +116,52 @@ class ReplayDialog(QDialog):
 
     def _build(self):
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 18)
+        outer.setSpacing(13)
         self.status = QLabel("正在读取弹幕和分片时间轴…")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         self.status.setObjectName("hint")
         outer.addWidget(self.status)
         split = QSplitter(Qt.Horizontal)
-        left, right = QWidget(), QWidget()
-        video_layout, chat_layout = QVBoxLayout(left), QVBoxLayout(right)
-        video_layout.setContentsMargins(0, 0, 8, 0)
-        chat_layout.setContentsMargins(8, 0, 0, 0)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(16)
+        left = Card()
+        right = Card("本场弹幕")
+        video_layout, chat_layout = left.body, right.body
+        stage = QFrame()
+        stage.setObjectName("replayVideo")
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(2, 2, 2, 2)
         self.video = QVideoWidget()
-        self.video.setMinimumSize(260, 180)
+        self.video.setMinimumSize(136, 112)
         self.player.setVideoOutput(self.video)
-        video_layout.addWidget(self.video, 1)
-        self.chat = QLabel("尚无弹幕")
-        self.chat.setTextFormat(Qt.PlainText)
-        self.chat.setWordWrap(True)
-        self.chat.setMinimumHeight(100)
-        self.chat.setMaximumHeight(170)
+        stage_layout.addWidget(self.video)
+        video_layout.addWidget(stage, 1)
+        self.chat = QPlainTextEdit("尚无同步弹幕")
+        self.chat.setObjectName("replayChat")
+        self.chat.setAccessibleName("当前画面的同步弹幕")
+        self.chat.setReadOnly(True)
+        self.chat.setMinimumHeight(64)
+        self.chat.setMaximumHeight(110)
         video_layout.addWidget(self.chat)
-        self.segment = QComboBox()
+        self.segment = ComboBox()
+        self.segment.setAccessibleName("选择录像分片")
         self.segment.setEnabled(False)
         self.segment.currentIndexChanged.connect(self._choose_segment)
         video_layout.addWidget(self.segment)
         self.slider = QSlider(Qt.Horizontal)
+        self.slider.setAccessibleName("回放进度")
         self.slider.setRange(0, 0)
         self.slider.sliderReleased.connect(lambda: self.player.setPosition(self.slider.value()))
         video_layout.addWidget(self.slider)
         controls = QHBoxLayout()
         self.play_btn = QPushButton("播放")
+        self.play_btn.setObjectName("primary")
         self.play_btn.setEnabled(False)
         self.play_btn.clicked.connect(self._toggle_play)
-        self.position = QLabel("00:00:00 / 00:00:00")
+        self.position = ElidedLabel("00:00:00 / 00:00:00")
+        self.position.setObjectName("hint")
         controls.addWidget(self.play_btn)
         controls.addWidget(self.position, 1)
         self.mute = QCheckBox("静音")
@@ -159,23 +169,24 @@ class ReplayDialog(QDialog):
         controls.addWidget(self.mute)
         video_layout.addLayout(controls)
         compensation = QHBoxLayout()
-        compensation.addWidget(QLabel("弹幕延迟补偿"))
+        compensation.addWidget(QLabel("回放延迟补偿"))
+        compensation.addWidget(HelpBadge("回放延迟补偿",
+                                         "弹幕早于画面时调大数值。设置用于当前回放。"))
         self.delay = QDoubleSpinBox()
         self.delay.setRange(-30, 60)
         self.delay.setSingleStep(.5)
         self.delay.setSuffix(" 秒")
-        self.delay.setToolTip("仅调整本次回放，不改变原始弹幕和已封装字幕。弹幕早于画面时调大。")
         self.delay.valueChanged.connect(self._change_delay)
         compensation.addWidget(self.delay)
         compensation.addStretch()
-        video_layout.addLayout(compensation)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索本场弹幕内容或用户名，点击结果跳转")
+        self.search.setPlaceholderText("搜索弹幕或用户名")
         self.search.setClearButtonEnabled(True)
         chat_layout.addWidget(self.search)
         self.model = EventModel(self)
         self.table = QTableView()
+        self.table.setToolTip("点击弹幕可跳到对应画面。弹幕时间以整场为基准。")
         self.table.setModel(self.model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -183,8 +194,18 @@ class ReplayDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(TABLE_ROW_HEIGHT)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        self.table.ensurePolished()
+        fm = self.table.fontMetrics()
+        for col, width in enumerate(
+            (fm.horizontalAdvance("00:00:00") + 38,
+             fm.horizontalAdvance("粉丝团") + 30, 92)
+        ):
+            header.resizeSection(col, width)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.clicked.connect(lambda index: self.seek_event(self.model.visible[index.row()].offset))
         self.table.activated.connect(lambda index: self.seek_event(self.model.visible[index.row()].offset))
         chat_layout.addWidget(self.table, 1)
@@ -192,10 +213,12 @@ class ReplayDialog(QDialog):
         self.follow = QCheckBox("弹幕列表跟随播放")
         self.follow.setChecked(True)
         self.count = QLabel("0 条")
+        self.count.setObjectName("hint")
         footer.addWidget(self.follow)
         footer.addStretch()
         footer.addWidget(self.count)
         chat_layout.addLayout(footer)
+        chat_layout.addLayout(compensation)
         self.filter_timer = QTimer(self)
         self.filter_timer.setSingleShot(True)
         self.filter_timer.setInterval(150)
@@ -203,8 +226,12 @@ class ReplayDialog(QDialog):
         self.search.textChanged.connect(lambda _text: self.filter_timer.start())
         split.addWidget(left)
         split.addWidget(right)
-        split.setSizes([480, 620])
+        split.setSizes([590, 470])
         outer.addWidget(split, 1)
+
+    def _show_status(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
 
     def _loaded(self, events, timeline, note):
         if self._closed:
@@ -214,7 +241,7 @@ class ReplayDialog(QDialog):
         self._event_offsets = [e.offset for e in events]
         self._filter()
         self.delay.setValue(timeline.delay)
-        self.status.setText(note or "点击弹幕可跳转；场内时间包含断线空档，进度条是当前分片时间。")
+        self._show_status(note)
         self.segment.blockSignals(True)
         for index, part in enumerate(timeline.segments):
             self.segment.addItem("%d · %s" % (index + 1, part.path.name))
@@ -236,7 +263,7 @@ class ReplayDialog(QDialog):
             return
         part = self.timeline.segments[index]
         if not part.path.is_file():
-            self.status.setText("分片已移动或被处理队列替换，请关闭后刷新录像库再打开。")
+            self._show_status("分片已移动或被处理队列替换，请关闭后刷新录像库再打开。")
             return
         self.player.stop()
         self.segment_index = index
@@ -251,7 +278,7 @@ class ReplayDialog(QDialog):
     def seek_event(self, offset: float):
         target = self.timeline.locate(offset)
         if target is None:
-            self.status.setText("这条弹幕处于起录前、断线空档或视频范围之外，没有对应画面。")
+            self._show_status("这条弹幕处于起录前、断线空档或视频范围之外，没有对应画面。")
             return
         index, seconds = target
         if index == self.segment_index:
@@ -296,7 +323,7 @@ class ReplayDialog(QDialog):
         self.position.setText("%s / %s" % (clock(milliseconds / 1000), clock(self.player.duration() / 1000)))
         part = self.timeline.segments[self.segment_index]
         if part.start < 0:
-            self.chat.setText("此分片的场内时间无法确定，暂不显示同步弹幕。")
+            self.chat.setPlainText("此分片的场内时间无法确定，暂不显示同步弹幕。")
             self.table.clearSelection()
             return
         offset = part.start + milliseconds / 1000 - self.timeline.delay
@@ -304,7 +331,7 @@ class ReplayDialog(QDialog):
         if index != self._last_chat:
             self._last_chat = index
             recent = self.model.events[max(0, index - 4):index + 1] if index >= 0 else []
-            self.chat.setText("\n".join((e.user + "：" + e.content)[:250] for e in recent) or "尚无弹幕")
+            self.chat.setPlainText("\n".join((e.user + "：" + e.content)[:250] for e in recent) or "尚无同步弹幕")
         if self.follow.isChecked() and not self.search.text().strip():
             row = bisect.bisect_right(self.model.offsets, offset) - 1
             if row >= 0 and self.table.currentIndex().row() != row:

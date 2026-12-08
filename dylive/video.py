@@ -45,7 +45,8 @@ class VideoRecorder:
     """一路 ffmpeg 录制。start() 之后用 wait()/stop() 控制。"""
 
     def __init__(self, ffmpeg: str, url: str, out: Path, container: str = "mp4",
-                 segment_seconds: int = 0, extra_args: Optional[List[str]] = None):
+                 segment_seconds: int = 0, extra_args: Optional[List[str]] = None,
+                 *, room_id: str = ""):
         if container not in CONTAINERS:
             raise ValueError("不支持的容器格式 %r，可选：%s"
                              % (container, "/".join(CONTAINERS)))
@@ -54,6 +55,7 @@ class VideoRecorder:
         self.container = container
         self.segment_seconds = segment_seconds
         self.extra_args = list(extra_args or [])
+        self.log = logging.LoggerAdapter(log, {"room_id": room_id})
         self.out = self._out_path(out)
         self.proc: Optional[subprocess.Popen] = None
         self.started_at = 0.0
@@ -104,7 +106,7 @@ class VideoRecorder:
     def start(self) -> None:
         self.out.parent.mkdir(parents=True, exist_ok=True)
         cmd = self.build_command()
-        log.debug("ffmpeg 命令：%s", " ".join(cmd))
+        self.log.debug("ffmpeg 命令：%s", " ".join(cmd))
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -116,14 +118,14 @@ class VideoRecorder:
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, name="ffmpeg-stderr", daemon=True)
         self._stderr_thread.start()
-        log.info("开始录制画面 -> %s", self.out.name)
+        self.log.info("开始录制画面 -> %s", self.out.name)
 
     def _drain_stderr(self) -> None:
         assert self.proc and self.proc.stderr
         for raw in self.proc.stderr:
             line = raw.decode("utf-8", "replace").rstrip()
             if line:
-                log.warning("ffmpeg: %s", line)
+                self.log.warning("ffmpeg: %s", line)
 
     @property
     def alive(self) -> bool:
@@ -165,7 +167,7 @@ class VideoRecorder:
             try:
                 self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                log.warning("ffmpeg 未在 %.0fs 内退出，强制结束", timeout)
+                self.log.warning("ffmpeg 未在 %.0fs 内退出，强制结束", timeout)
                 self.proc.kill()
                 self.proc.wait(timeout=5)
         try:
@@ -173,7 +175,7 @@ class VideoRecorder:
                 self.proc.stdin.close()
         except OSError:
             pass
-        log.info("画面录制结束（%s），退出码 %s", self.out.name, self.proc.returncode)
+        self.log.info("画面录制结束（%s），退出码 %s", self.out.name, self.proc.returncode)
 
     def files(self) -> List[Path]:
         """列出这次录制实际产出的文件。

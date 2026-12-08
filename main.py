@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""拾光 Lumina —— 抖音直播录制命令行版（画面 + 弹幕）。
+"""StreamRec —— 抖音直播录制命令行版（画面 + 弹幕）。
 
 用法示例：
     python main.py 123456789                     # 录当前正在播的直播间
@@ -17,7 +17,7 @@ import signal
 import sys
 from pathlib import Path
 
-from dylive import room, subtitle
+from dylive import APP_NAME, room, subtitle
 from dylive.messages import DEFAULT_KINDS, KIND_BY_METHOD
 from dylive.recorder import Options, Recorder
 from dylive.utils import setup_console, setup_logging
@@ -27,7 +27,7 @@ ALL_KINDS = sorted(set(KIND_BY_METHOD.values()))
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="lumina",
+        prog=APP_NAME.lower(),
         description="抖音直播录制：画面走 ffmpeg，弹幕走 WebSocket，时间轴对齐。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__.split("用法示例：", 1)[-1],

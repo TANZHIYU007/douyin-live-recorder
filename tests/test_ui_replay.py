@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from dylive.library import scan_library
 from dylive.processing import PostProcessQueue
 from dylive.replay import ReplayEvent, Segment, Timeline, save_metadata
-from dylive.ui.library import RecordingLibraryDialog
+from dylive.ui.library import RecordingLibraryPage
 from dylive.ui.replay import EventModel, ReplayDialog
 from dylive.ui.settings import AppSettings
 
@@ -62,11 +62,11 @@ def test_replay_no_video_supports_search_and_closes_worker(qapp, tmp_path):
         dialog.timeline = Timeline([Segment(Path("fake"), 2, 10)], delay=1)
         dialog.segment_index = 0
         dialog._position_changed(1000)  # event offset = 2
-        assert "你好" in dialog.chat.text() and "世界" not in dialog.chat.text()
+        assert "你好" in dialog.chat.toPlainText() and "世界" not in dialog.chat.toPlainText()
         dialog._position_changed(3000)  # event offset = 4
-        assert "世界" in dialog.chat.text()
+        assert "世界" in dialog.chat.toPlainText()
         dialog._position_changed(1500)  # 倒退不能保留未来弹幕。
-        assert "世界" not in dialog.chat.text()
+        assert "世界" not in dialog.chat.toPlainText()
     finally:
         dialog.reject()
     assert dialog._cancel.is_set() and dialog.player.source().isEmpty()
@@ -79,7 +79,8 @@ def test_library_searches_all_profile_roots_and_opens_matching_offset(qapp, tmp_
     custom_session = make_session(custom, "20261020_210000_独立目录")
     queue = PostProcessQueue(tmp_path / "queue.json", autostart=False)
     settings = AppSettings(out_dir=str(root), room_profiles={"123": {"out_dir": str(custom)}})
-    dialog = RecordingLibraryDialog(settings, queue)
+    dialog = RecordingLibraryPage(settings, queue)
+    dialog.show()
     opened = []
     monkeypatch.setattr(dialog, "_show_replay", lambda session, offset=None: opened.append((session, offset)))
     try:
@@ -95,7 +96,7 @@ def test_library_searches_all_profile_roots_and_opens_matching_offset(qapp, tmp_
         dialog._on_searched(generation, [], "stale")
         assert dialog.danmaku_hint.text() == "已取消搜索"
     finally:
-        dialog.reject()
+        dialog.close()
         queue.shutdown()
 
 
@@ -106,7 +107,8 @@ def test_queue_uses_historical_recording_style_and_timeline(qapp, tmp_path):
     save_metadata(session.prefix, "123", [{"file": source.name, "start": 2.5, "duration": 10}],
                   {"subtitle_delay": 3, "subtitle_style": "scroll", "subtitle_size": 24})
     queue = PostProcessQueue(tmp_path / "queue.json", autostart=False)
-    dialog = RecordingLibraryDialog(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog = RecordingLibraryPage(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog.show()
     try:
         wait_for(qapp, lambda: len(dialog.sessions) == 1)
         dialog.queue_btn.click()
@@ -115,7 +117,7 @@ def test_queue_uses_historical_recording_style_and_timeline(qapp, tmp_path):
         assert task.style["delay"] == 3 and task.style["mode"] == "scroll"
         assert task.style["size"] == 24
     finally:
-        dialog.reject()
+        dialog.close()
         queue.shutdown()
 
 

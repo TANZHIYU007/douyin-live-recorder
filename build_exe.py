@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""把「拾光 Lumina」打成一个单文件 exe。
+"""把「StreamRec」打成一个单文件 exe。
 
     python build_exe.py
 
@@ -12,7 +12,7 @@
 PyInstaller 不认识这段数据、不会碰它，程序首次运行自己解压到用户目录，
 之后每次启动只解压 Qt 那一小部分。
 
-产物：dist/Lumina-Lite.exe 和 dist/Lumina-Full.exe
+产物：dist/StreamRec-Lite.exe 和 dist/StreamRec-Full.exe
 """
 
 from __future__ import annotations
@@ -30,14 +30,13 @@ import uuid
 import zipfile
 from pathlib import Path, PureWindowsPath
 
-from dylive import __version__, runtime
+from dylive import APP_NAME, __version__, runtime
 from dylive.runtime import MAGIC
 from dylive.utils import human_size as human
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
-APP_NAME = "Lumina"
 APP_VERSION = __version__
 PAYLOAD_FFMPEG_REL = "bin/ffmpeg.exe"
 PAYLOAD_FFPROBE_REL = "bin/ffprobe.exe"
@@ -210,7 +209,7 @@ def ffmpeg_bundle_files(ffmpeg: Path, ffprobe: Path) -> list[Path]:
 # --------------------------------------------------------------------------
 
 def make_icon() -> Path:
-    """从品牌源图生成 Windows 多尺寸 ICO。"""
+    """用品牌图形生成 Windows 多尺寸 ICO。"""
     from PySide6.QtWidgets import QApplication
 
     from dylive.ui.icons import ICON_SIZES, app_pixmap
@@ -218,7 +217,7 @@ def make_icon() -> Path:
     # 得留个引用：QApplication 被回收掉的话后面画图就崩了
     _app = QApplication.instance() or QApplication([])
     BUILD.mkdir(parents=True, exist_ok=True)
-    icon_path = BUILD / "icon.ico"
+    icon_path = BUILD / "streamrec.ico"
 
     pixmaps = [app_pixmap(size) for size in ICON_SIZES if size != 20 and size != 40]
 
@@ -245,11 +244,11 @@ def make_version_file() -> Path:
   kids=[
     StringFileInfo([
       StringTable('080404B0', [
-        StringStruct('FileDescription', '拾光 Lumina 抖音直播录制'),
+        StringStruct('FileDescription', 'StreamRec 抖音直播录制'),
         StringStruct('FileVersion', '%s'),
-        StringStruct('InternalName', 'Lumina'),
-        StringStruct('OriginalFilename', 'Lumina.exe'),
-        StringStruct('ProductName', '拾光 Lumina'),
+        StringStruct('InternalName', 'StreamRec'),
+        StringStruct('OriginalFilename', 'StreamRec.exe'),
+        StringStruct('ProductName', 'StreamRec'),
         StringStruct('ProductVersion', '%s')])]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])])
 """ % (numbers, numbers, APP_VERSION, APP_VERSION),
@@ -308,8 +307,6 @@ def run_pyinstaller(icon: Path, version_file: Path, output_name: str) -> Path:
            "--distpath", str(DIST),
            "--icon", str(icon),
            "--version-file", str(version_file),
-           "--add-data", str(ROOT / "dylive" / "ui" / "assets" / "lumina-icon-v2.png")
-                         + os.pathsep + "dylive/ui/assets",
            "--collect-data", "playwright",
            "--collect-binaries", "playwright",
            "--hidden-import", "dylive.ui.window"]
@@ -399,7 +396,7 @@ def verify(exe: Path) -> None:
 
 def smoke_test(exe: Path, full: bool = True) -> None:
     """按用户实际启动路径验证 Qt 界面；完整包再检查所有内置工具。"""
-    with tempfile.TemporaryDirectory(prefix="lumina-build-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="streamrec-build-smoke-") as tmp:
         env = os.environ.copy()
         env["LOCALAPPDATA"] = tmp
         env["APPDATA"] = str(Path(tmp) / "Roaming")
@@ -424,7 +421,7 @@ def smoke_test(exe: Path, full: bool = True) -> None:
             except subprocess.TimeoutExpired as exc:
                 raise SystemExit("成品自检超时（%s）" % label) from exc
             if proc.returncode != 0:
-                crash = Path(tmp) / "Lumina" / "crash.log"
+                crash = Path(tmp) / APP_NAME / "crash.log"
                 detail = ""
                 if label == "Qt 界面启动" and gui_report.is_file():
                     detail += "\nQt 交互报告：\n" + gui_report.read_text(
@@ -432,7 +429,7 @@ def smoke_test(exe: Path, full: bool = True) -> None:
                 if crash.is_file():
                     detail += "\n崩溃日志：\n" + crash.read_text(
                         encoding="utf-8", errors="replace")[-4000:]
-                report = Path(tmp) / "Lumina" / "selftest.txt"
+                report = Path(tmp) / APP_NAME / "selftest.txt"
                 if report.is_file():
                     detail += "\n环境报告：\n" + report.read_text(encoding="utf-8", errors="replace")[-4000:]
                 raise SystemExit("成品自检失败（%s），退出码 %d%s"
@@ -494,7 +491,7 @@ def main() -> int:
     log("=" * 56)
     log("完整版：%s（%s）" % (exe, human(exe.stat().st_size)))
     log("轻量版：%s（%s）" % (lite, human(lite.stat().st_size)))
-    log("首次运行会解压内置运行时到 %%LOCALAPPDATA%%\\Lumina\\runtime")
+    log("首次运行会解压内置运行时到用户数据目录的 runtime 子目录")
     return 0
 
 

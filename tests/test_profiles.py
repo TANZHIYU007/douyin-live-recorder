@@ -52,11 +52,11 @@ def test_profile_dialog_save_reset_and_cancel_never_change_global(qapp):
     settings = AppSettings(quality="SD1", headful=True, theme="dark")
     original = asdict(settings)
     dialog = RoomProfileDialog(settings, "123", "主播")
-    assert not dialog.quality.isEnabled()
+    assert not dialog.form.quality.isEnabled()
     dialog.independent.setChecked(True)
-    dialog.quality.setCurrentIndex(dialog.quality.findData("HD1"))
-    dialog.segment.setValue(9)
-    dialog.cb_danmaku.setChecked(False)
+    dialog.form.quality.setCurrentIndex(dialog.form.quality.findData("HD1"))
+    dialog.form.segment.setValue(9)
+    dialog.form.cb_danmaku.setChecked(False)
     dialog.apply_to(settings)
     assert settings.effective_for("123").quality == "HD1"
     assert settings.effective_for("123").segment_minutes == 9
@@ -65,7 +65,7 @@ def test_profile_dialog_save_reset_and_cancel_never_change_global(qapp):
     assert settings.quality == "SD1" and settings.headful and settings.theme == "dark"
     dialog.reject()
     cancelled = RoomProfileDialog(settings, "123", "主播")
-    cancelled.quality.setCurrentIndex(0)
+    cancelled.form.quality.setCurrentIndex(0)
     cancelled.reject()
     assert settings.effective_for("123").quality == "HD1"
     reset = RoomProfileDialog(settings, "123", "主播")
@@ -73,3 +73,27 @@ def test_profile_dialog_save_reset_and_cancel_never_change_global(qapp):
     reset.apply_to(settings)
     assert asdict(settings) == original
     reset.reject()
+
+
+def test_profile_help_hover_is_available_while_inheriting(qapp):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QToolTip
+
+    from dylive.ui.settings import AppSettings, RoomProfileDialog
+
+    dialog = RoomProfileDialog(AppSettings(), "123", "主播")
+    dialog.show()
+    try:
+        qapp.processEvents()
+        badge = dialog.help_badge
+        assert not dialog.independent.isChecked()
+        assert badge.isEnabled() and badge.cursor().shape() == Qt.ArrowCursor
+        point = badge.rect().center()
+        qapp.sendEvent(badge, QEnterEvent(QPointF(point),
+                                         QPointF(badge.mapTo(dialog, point)),
+                                         QPointF(badge.mapToGlobal(point))))
+        assert QToolTip.isVisible() and "默认跟随全局录制设置" in QToolTip.text()
+    finally:
+        QToolTip.hideText()
+        dialog.close()

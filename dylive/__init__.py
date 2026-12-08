@@ -1,3 +1,5 @@
-"""拾光 Lumina —— 抖音直播录制（画面 + 弹幕）。"""
+"""StreamRec —— 抖音直播录制（画面 + 弹幕）。"""
 
-__version__ = "1.3.0"
+APP_NAME = "StreamRec"
+APP_TITLE = f"{APP_NAME} · 抖音直播录制"
+__version__ = "1.4.0"

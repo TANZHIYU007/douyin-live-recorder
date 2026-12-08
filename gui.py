@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""拾光 Lumina —— 图形界面入口。
+"""StreamRec —— 图形界面入口。
 
     python gui.py
 
@@ -12,6 +12,8 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
+
+from dylive import APP_NAME
 
 
 def _crash_log() -> Path:
@@ -39,7 +41,7 @@ def _on_uncaught(exc_type, exc, tb, show_dialog: bool = True) -> None:
         # 得留个引用：QApplication 被回收掉的话弹不出对话框
         _app = QApplication.instance() or QApplication([])
         QMessageBox.critical(
-            None, "拾光 出错了",
+            None, f"{APP_NAME} 出错了",
             "%s\n\n详细信息已写入：\n%s" % (str(exc) or exc_type.__name__, path or "（写入失败）"))
     except Exception:       # noqa: BLE001 - 连报错都失败就只能算了
         pass
@@ -57,17 +59,18 @@ def _run_selftest() -> int:
 
     set_app_identity()
     app = QApplication(sys.argv[:1])
+    app.setApplicationName(APP_NAME)
     app.setWindowIcon(app_icon())
     app.setStyleSheet(stylesheet())
     # 先把内置运行时准备好，否则自检测的是「还没解压」这个废话
     error = ensure_runtime()
     if error:
-        QMessageBox.critical(None, "拾光 环境自检", "运行环境准备失败：\n%s" % error)
+        QMessageBox.critical(None, f"{APP_NAME} 环境自检", "运行环境准备失败：\n%s" % error)
         return 1
     ok, text = check()
 
     box = QMessageBox()
-    box.setWindowTitle("拾光 环境自检")
+    box.setWindowTitle(f"{APP_NAME} 环境自检")
     box.setIcon(QMessageBox.Information if ok else QMessageBox.Warning)
     box.setText("全部通过，可以正常录制" if ok else "检查出问题了")
     box.setDetailedText(text)

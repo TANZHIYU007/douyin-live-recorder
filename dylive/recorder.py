@@ -102,6 +102,7 @@ class Recorder:
         self.opts = opts
         self.session = room.make_session(opts.cookie)
         self.web_rid = room.parse_target(opts.target, self.session)
+        self.log = logging.LoggerAdapter(log, {"room_id": self.web_rid})
         self.ffmpeg = video.find_ffmpeg(opts.ffmpeg) if opts.record_video else ""
 
         # 界面可以往这里塞自己的 writer（每场录制开始时挂进 WriterGroup）
@@ -170,26 +171,26 @@ class Recorder:
         return ""
 
     def run(self) -> int:
-        log.info("目标直播间：%s", self.web_rid)
+        self.log.info("目标直播间：%s", self.web_rid)
         sessions = 0
         while not self._stop.is_set():
             info = room.fetch(self.web_rid, self.session)
-            log.info("%s", info.describe())
+            self.log.info("%s", info.describe())
 
             if not info.ok:
                 # 查询本身失败（断网/风控），不是「没开播」，别当成结束
                 if not self.opts.watch:
-                    log.error("查不到直播间信息，检查网络后重试。")
+                    self.log.error("查不到直播间信息，检查网络后重试。")
                     return 1 if sessions == 0 else 0
-                log.warning("查询失败，%d 秒后重试…", self.opts.poll_interval)
+                self.log.warning("查询失败，%d 秒后重试…", self.opts.poll_interval)
                 self._stop.wait(self.opts.poll_interval)
                 continue
 
             if not info.living:
                 if not self.opts.watch:
-                    log.error("当前未开播。加 --watch 可以守到开播自动开录。")
+                    self.log.error("当前未开播。加 --watch 可以守到开播自动开录。")
                     return 1 if sessions == 0 else 0
-                log.info("未开播，%d 秒后再看一次…", self.opts.poll_interval)
+                self.log.info("未开播，%d 秒后再看一次…", self.opts.poll_interval)
                 self._stop.wait(self.opts.poll_interval)
                 continue
 
@@ -198,7 +199,7 @@ class Recorder:
 
             if not self.opts.watch or self._stop.is_set():
                 break
-            log.info("本场结束，继续守候下一场…")
+            self.log.info("本场结束，继续守候下一场…")
             self._stop.wait(self.opts.poll_interval)
         return 0
 
@@ -214,7 +215,7 @@ class Recorder:
 
         self._start_time = time.time()
         prefix = self._make_prefix(info)
-        log.info("输出前缀：%s", prefix)
+        self.log.info("输出前缀：%s", prefix)
         with self._status_lock:
             self._recording, self._prefix, self._live_info = True, prefix, info
 
@@ -226,7 +227,7 @@ class Recorder:
             else:
                 self._danmaku_only_loop()
         except KeyboardInterrupt:
-            log.info("收到 Ctrl-C，正在收尾…")
+            self.log.info("收到 Ctrl-C，正在收尾…")
             self._stop.set()
         finally:
             with self._status_lock:
@@ -295,7 +296,7 @@ class Recorder:
         self._counter[ev.kind] += 1
         self._writers.write(ev)
         if messages.is_stream_ended(ev):
-            log.info("收到下播消息（status=%s）", ev.extra.get("status"))
+            self.log.info("收到下播消息（status=%s）", ev.extra.get("status"))
             self._ended_by_anchor.set()
 
     def _on_room_info(self, info: room.RoomInfo) -> None:
@@ -312,7 +313,7 @@ class Recorder:
         while not self._stop.is_set() and not self._ended_by_anchor.is_set():
             url = self._stream_url(info)
             if not url:
-                log.error("拿不到拉流地址，放弃本场画面录制")
+                self.log.error("拿不到拉流地址，放弃本场画面录制")
                 return
 
             out = prefix if part == 0 else Path(str(prefix) + "_r%d" % part)
@@ -324,6 +325,7 @@ class Recorder:
                 container=self.opts.container,
                 segment_seconds=self.opts.segment_seconds,
                 extra_args=self.opts.extra_ffmpeg_args,
+                room_id=self.web_rid,
             )
             # 每一路都得知道自己是从整场的第几秒开始的 —— 断流重连后的片段，
             # 弹幕字幕要按这个值平移，否则第二段开始就全错位。具体秒数留到
@@ -343,20 +345,20 @@ class Recorder:
             if fresh.ok:
                 offline_streak = 0
                 if not fresh.living:
-                    log.info("主播已下播，本场结束")
+                    self.log.info("主播已下播，本场结束")
                     return
                 info = fresh
             else:
                 offline_streak += 1
                 if offline_streak >= MAX_LOOKUP_FAILURES:
-                    log.error("连续 %d 次查不到直播间，放弃本场", offline_streak)
+                    self.log.error("连续 %d 次查不到直播间，放弃本场", offline_streak)
                     return
-                log.warning("查不到直播间（第 %d 次），按断网处理，继续重试",
+                self.log.warning("查不到直播间（第 %d 次），按断网处理，继续重试",
                             offline_streak)
                 # 地址多半也过期了，但没有更好的选择，先拿旧的试
 
             part += 1
-            log.warning("画面中断，%d 秒后重连（第 %d 次）", self.opts.retry_delay, part)
+            self.log.warning("画面中断，%d 秒后重连（第 %d 次）", self.opts.retry_delay, part)
             self._stop.wait(self.opts.retry_delay)
 
     def _stream_url(self, info: room.RoomInfo) -> Optional[str]:
@@ -375,7 +377,7 @@ class Recorder:
 
         url = source.pick(self.opts.quality, self.opts.prefer)
         if url:
-            log.info("使用%s流：%s", self.opts.prefer.upper(), url.split("?")[0])
+            self.log.info("使用%s流：%s", self.opts.prefer.upper(), url.split("?")[0])
         return url
 
     def _watch_ffmpeg(self, rec: video.VideoRecorder) -> None:
@@ -392,15 +394,15 @@ class Recorder:
                 fresh = room.fetch(self.web_rid, self.session)
                 if not fresh.ok:
                     # 查不到不代表下播。ffmpeg 还活着就说明流还在，接着录
-                    log.debug("存活检查失败，忽略（ffmpeg 仍在运行）")
+                    self.log.debug("存活检查失败，忽略（ffmpeg 仍在运行）")
                 elif not fresh.living:
-                    log.info("轮询发现已下播")
+                    self.log.info("轮询发现已下播")
                     self._ended_by_anchor.set()
                     return
             time.sleep(1.0 if flowing else 0.1)
 
     def _danmaku_only_loop(self) -> None:
-        log.info("只录弹幕（--no-video）")
+        self.log.info("只录弹幕（--no-video）")
         while not self._stop.is_set() and not self._ended_by_anchor.is_set():
             time.sleep(1.0)
 
@@ -442,7 +444,7 @@ class Recorder:
                  "duration": self._part_durations.get(str(path), 0)}
                 for path, offset in zip(videos, offsets, strict=True)], values)
         except Exception as exc:  # noqa: BLE001 - 辅助时间轴失败不能中断录像收尾
-            log.warning("保存回放时间轴失败：%s", exc)
+            self.log.warning("保存回放时间轴失败：%s", exc)
 
     def _embed_subtitles(self, prefix: Path) -> None:
         if not (self.opts.embed_subtitle and self.opts.record_video
@@ -468,7 +470,7 @@ class Recorder:
                     kinds=self.opts.subtitle_kinds,
                     replace=self.opts.subtitle_replace,
                 )
-                log.info("已加入处理队列：%s（任务 %s）", prefix.name, task.id[:8])
+                self.log.info("已加入处理队列：%s（任务 %s）", prefix.name, task.id[:8])
                 note("已加入处理队列")
                 return
             subtitle.process(
@@ -478,7 +480,7 @@ class Recorder:
                 replace=self.opts.subtitle_replace,
                 progress=note)
         except Exception as exc:            # noqa: BLE001 - 字幕失败不该影响录像
-            log.error("封装弹幕字幕失败：%s", exc)
+            self.log.error("封装弹幕字幕失败：%s", exc)
         finally:
             note("")
 
@@ -488,7 +490,7 @@ class Recorder:
         elapsed = time.time() - self._start_time
         total = sum(self._counter.values())
         detail = "，".join("%s %d" % (k, v) for k, v in self._counter.most_common())
-        log.info("本场时长 %s，弹幕事件 %d 条%s",
+        self.log.info("本场时长 %s，弹幕事件 %d 条%s",
                  hms(elapsed), total, ("（" + detail + "）") if detail else "")
         for p in files_with_prefix(prefix):
-            log.info("  %s  %.1f MB", p.name, p.stat().st_size / 1048576)
+            self.log.info("  %s  %.1f MB", p.name, p.stat().st_size / 1048576)

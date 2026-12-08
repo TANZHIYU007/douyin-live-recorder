@@ -60,14 +60,14 @@ def add_rotating_file_log(verbose: bool = False, max_bytes: int = 2 << 20,
     """
     root = logging.getLogger()
     for existing in root.handlers:
-        if getattr(existing, "_lumina_file_log", False):
+        if getattr(existing, "_streamrec_file_log", False):
             existing.setLevel(logging.DEBUG if verbose else logging.INFO)
             return Path(getattr(existing, "baseFilename", "")) or None
 
     try:
         folder = log_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "lumina.log"
+        path = folder / "streamrec.log"
         handler = RotatingFileHandler(path, maxBytes=max_bytes,
                                       backupCount=backups, encoding="utf-8")
     except OSError as exc:
@@ -77,7 +77,7 @@ def add_rotating_file_log(verbose: bool = False, max_bytes: int = 2 << 20,
     handler.setLevel(logging.DEBUG if verbose else logging.INFO)
     handler.setFormatter(logging.Formatter(
         "%(asctime)s %(levelname)-7s %(name)-14s %(message)s"))
-    handler._lumina_file_log = True      # 下次调用认这个标记，不会挂两份
+    handler._streamrec_file_log = True      # 下次调用认这个标记，不会挂两份
     root.addHandler(handler)
     return path
 

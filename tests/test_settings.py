@@ -30,12 +30,15 @@ def test_存了再读回来是同一份(conf):
     s.rooms = ["123456789", "987654321"]
     s.subtitle_delay = 4.5
     s.quality = "FULL_HD1"
+    s.preview = False
+    s.danmaku_preview = True
     s.save()
 
     back = AppSettings.load()
     assert back.rooms == ["123456789", "987654321"]
     assert back.subtitle_delay == 4.5
     assert back.quality == "FULL_HD1"
+    assert not back.preview and back.danmaku_preview
 
 
 def test_没有配置文件时用默认值(conf):
@@ -46,9 +49,34 @@ def test_没有配置文件时用默认值(conf):
 
 
 def test_旧版本残留的字段被忽略(conf):
-    conf.write_text(json.dumps({"rooms": ["1"], "早就删掉的选项": True}),
+    conf.write_text(json.dumps({"rooms": ["1"], "早就删掉的选项": True, "preview": False}),
                     encoding="utf-8")
-    assert AppSettings.load().rooms == ["1"]
+    loaded = AppSettings.load()
+    assert loaded.rooms == ["1"]
+    assert not loaded.preview and loaded.danmaku_preview
+
+
+def test_旧的默认目录仍能查阅且新录像使用新路径(conf, monkeypatch):
+    from dylive import paths, runtime
+
+    monkeypatch.setattr(paths, "videos_dir", lambda: conf.parent)
+    monkeypatch.setattr(runtime, "is_frozen", lambda: True)
+    old = paths.legacy_recordings_dir()
+    old.mkdir()
+    (old / "previous.mp4").write_bytes(b"old recording")
+    assert runtime.default_output_dir() == paths.recordings_dir()
+
+    conf.write_text(json.dumps({
+        "out_dir": str(old),
+        "minimize_to_tray": True,
+        "room_profiles": {"123": {"out_dir": str(old)}, "456": {"out_dir": str(conf.parent / "custom")}},
+    }), encoding="utf-8")
+    settings = AppSettings.load()
+    assert settings.out_dir == str(paths.recordings_dir())
+    assert settings.effective_for("123").out_dir == settings.out_dir
+    assert settings.effective_for("456").out_dir == str(conf.parent / "custom")
+    assert old.resolve() in settings.recording_roots() and (old / "previous.mp4").is_file()
+    assert settings.ask_on_close and settings.close_action == "minimize"
 
 
 def test_配置坏掉时不崩但会退回默认值(conf):
@@ -98,12 +126,12 @@ def test_延迟补偿默认不开():
     assert Options(target="1").subtitle_delay == 0.0
 
 
-def test_设置对话框能建起来且带上延迟补偿(qapp):
-    from dylive.ui.settings import SettingsDialog
+def test_设置表单能建起来且带上延迟补偿(qapp):
+    from dylive.ui.settings import SettingsForm
 
     s = AppSettings()
     s.subtitle_delay = 3.5
-    dialog = SettingsDialog(s)
+    dialog = SettingsForm(s)
 
     assert dialog.sub_delay.value() == 3.5
     dialog.sub_delay.setValue(6.0)
@@ -111,15 +139,18 @@ def test_设置对话框能建起来且带上延迟补偿(qapp):
     assert s.subtitle_delay == 6.0
 
 
-def test_主题设置统一放在设置对话框(qapp):
-    from dylive.ui.settings import SettingsDialog
+def test_主题设置统一放在设置页面(qapp):
+    from dylive.ui.settings import SettingsForm
 
     settings = AppSettings(theme="light")
-    dialog = SettingsDialog(settings)
+    dialog = SettingsForm(settings)
     dialog.theme_mode.setCurrentIndex(1)
     dialog.apply_to(settings)
 
     assert settings.theme == "dark"
+    dialog.theme_mode.setCurrentIndex(dialog.theme_mode.findData("system"))
+    dialog.apply_to(settings)
+    assert settings.theme == "system"
     assert dialog.environment_check.text() == "立即检查"
 
 
@@ -129,20 +160,22 @@ def test_环境检查结果会回写设置页面(qapp, monkeypatch):
     shown = []
     monkeypatch.setattr(settings_mod.QMessageBox, "information",
                         lambda *args: shown.append(args[-1]))
-    dialog = settings_mod.SettingsDialog(AppSettings())
+    dialog = settings_mod.SettingsForm(AppSettings())
+    dialog.show()
     dialog._environment_checked(True, "四项全部通过")
 
     assert "正常" in dialog.environment_status.text()
     assert dialog.environment_check.text() == "重新检查"
     assert shown == ["四项全部通过"]
+    dialog.close()
 
 
 def test_关掉自动封装时延迟补偿一起变灰(qapp):
-    from dylive.ui.settings import SettingsDialog
+    from dylive.ui.settings import SettingsForm
 
     s = AppSettings()
     s.embed_subtitle = False
-    dialog = SettingsDialog(s)
+    dialog = SettingsForm(s)
     assert dialog.sub_delay.isEnabled() is False
 
     dialog.cb_embed.setChecked(True)
@@ -151,10 +184,10 @@ def test_关掉自动封装时延迟补偿一起变灰(qapp):
 
 def test_事件类型一个都不勾时回落到默认(qapp):
     """一条都不记录等于白录，界面上不该允许出现这种状态。"""
-    from dylive.ui.settings import SettingsDialog
+    from dylive.ui.settings import SettingsForm
 
     s = AppSettings()
-    dialog = SettingsDialog(s)
+    dialog = SettingsForm(s)
     for box in dialog.kind_boxes.values():
         box.setChecked(False)
     dialog.apply_to(s)
@@ -163,7 +196,7 @@ def test_事件类型一个都不勾时回落到默认(qapp):
 
 @pytest.mark.parametrize("flip", [False, True])
 def test_dialog_roundtrip_preserves_every_setting(qapp, flip):
-    from dylive.ui.settings import SettingsDialog
+    from dylive.ui.settings import SettingsForm
 
     values = asdict(AppSettings())
     values.update(out_dir="custom-output", quality="HD1", container="ts",
@@ -175,7 +208,7 @@ def test_dialog_roundtrip_preserves_every_setting(qapp, flip):
         values = {k: not v if isinstance(v, bool) else v for k, v in values.items()}
     source = AppSettings(**values)
     target = AppSettings(rooms=list(source.rooms))
-    dialog = SettingsDialog(source)
+    dialog = SettingsForm(source)
     dialog.apply_to(target)
     assert asdict(target) == values
     dialog.close()

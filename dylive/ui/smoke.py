@@ -1,7 +1,7 @@
 """打包成品的真实 Qt 交互冒烟测试。
 
 这不是普通的 import 检查：它会通过 Qt 的测试输入接口发送鼠标和键盘事件，
-实际操作主窗口与设置对话框。发布构建使用隔离配置目录运行，不会碰用户设置。
+实际操作主窗口各页面。发布构建使用隔离配置目录运行，不会碰用户设置。
 """
 
 from __future__ import annotations
@@ -14,9 +14,11 @@ import time
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QScrollArea, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QScrollArea
+
+from .chrome import CloseDialog
 
 REPORT_ENV = "LUMINA_GUI_SMOKE_REPORT"
 
@@ -42,6 +44,20 @@ def exercise(window) -> list[str]:
         _check(window.width() <= available.width(), "窗口宽度没有超出屏幕", steps)
         _check(window.height() <= available.height(), "窗口高度没有超出屏幕", steps)
 
+    if window.caption.isVisible():
+        _check(bool(window.windowFlags() & Qt.FramelessWindowHint), "窗口按钮位于应用页眉", steps)
+        QTest.mouseClick(window.maximize_btn, Qt.LeftButton)
+        app.processEvents()
+        _check(window.isMaximized(), "可最大化窗口", steps)
+        QTest.mouseClick(window.maximize_btn, Qt.LeftButton)
+        app.processEvents()
+        _check(not window.isMaximized(), "可还原窗口", steps)
+        QTest.mouseClick(window.minimize_btn, Qt.LeftButton)
+        app.processEvents()
+        _check(window.isMinimized(), "可最小化窗口", steps)
+        window.showNormal()
+        app.processEvents()
+
     # 输入框：真正发送键盘事件，但不点添加，避免访问任意直播间。
     window.input.clear()
 
@@ -51,103 +67,121 @@ def exercise(window) -> list[str]:
     _check(window.input.text() == "123456789", "直播间输入框可键入", steps)
     window.input.clear()
 
-    original_filter = window.view_filter.currentIndex()
-    window.view_filter.setFocus()
-    QTest.keyClick(window.view_filter, Qt.Key_End)
-    _check(window.view_filter.currentIndex() == window.view_filter.count() - 1,
-           "弹幕筛选可用键盘切换", steps)
-    window.view_filter.setCurrentIndex(original_filter)
-
-    tabs = window.findChild(QTabWidget)
-    _check(tabs is not None and tabs.count() >= 2, "弹幕与运行日志标签存在", steps)
-    for index in range(tabs.count()):
-        QTest.mouseClick(tabs.tabBar(), Qt.LeftButton,
-                         pos=tabs.tabBar().tabRect(index).center())
-        app.processEvents()
-        _check(tabs.currentIndex() == index, "标签页 %d 可点击" % (index + 1), steps)
-
-    dialog_result: dict[str, object] = {}
-
-    def operate_dialog() -> None:
-        dialog = app.activeModalWidget()
-        try:
-            _check(dialog is not None, "设置对话框已打开", steps)
-            _check(dialog.windowTitle() == "录制设置", "设置对话框标题正确", steps)
-            _check(dialog.height() <= dialog.screen().availableGeometry().height(),
-                   "设置对话框没有超出屏幕", steps)
-
-            scroll = dialog.findChild(QScrollArea)
-            _check(scroll is not None, "设置内容可以滚动", steps)
-
-            original_theme = dialog.theme_mode.currentData()
-            dialog.theme_mode.setCurrentIndex(1 - dialog.theme_mode.currentIndex())
-            _check(dialog.theme_mode.currentData() != original_theme,
-                   "主题可以在设置中切换", steps)
-            dialog.theme_mode.setCurrentIndex(0 if original_theme == "light" else 1)
-
-            # 较矮屏幕上下面的选项不在可视区，先像用户一样滚到相应控件，
-            # 再用键盘切换。直接向屏幕外的控件发送鼠标事件会造成误判。
-            scroll.ensureWidgetVisible(dialog.cb_embed, 20, 20)
+    if not window.rows:
+        _check(window.empty_workspace.isVisible() and not window.preview_area.isVisible(),
+               "添加房间前显示空状态", steps)
+    tabs = window.detail_tabs
+    if tabs.isVisible():
+        for index in range(tabs.count()):
+            QTest.mouseClick(tabs.tabBar(), Qt.LeftButton,
+                             pos=tabs.tabBar().tabRect(index).center())
             app.processEvents()
-            was_embed = dialog.cb_embed.isChecked()
-            dialog.cb_embed.setFocus()
-            QTest.keyClick(dialog.cb_embed, Qt.Key_Space)
-            app.processEvents()
-            _check(dialog.cb_sub_replace.isEnabled() != was_embed,
-                   "字幕总开关会联动子选项", steps)
-            QTest.keyClick(dialog.cb_embed, Qt.Key_Space)
+            _check(tabs.currentIndex() == index, "预览标签 %d 可点击" % (index + 1), steps)
+    if window.view_filter.isVisible():
+        original_filter = window.view_filter.currentIndex()
+        window.view_filter.setFocus()
+        QTest.keyClick(window.view_filter, Qt.Key_End)
+        _check(window.view_filter.currentIndex() == window.view_filter.count() - 1,
+               "弹幕筛选可用键盘切换", steps)
+        window.view_filter.setCurrentIndex(original_filter)
 
-            if dialog.cb_tray.isChecked():
-                scroll.ensureWidgetVisible(dialog.cb_tray, 20, 20)
-                app.processEvents()
-                dialog.cb_tray.setFocus()
-                QTest.keyClick(dialog.cb_tray, Qt.Key_Space)
-                app.processEvents()
-                _check(not dialog.cb_tray.isChecked(), "托盘开关可操作", steps)
-                _check(not dialog.cb_minimize.isEnabled()
-                       and not dialog.cb_notify.isEnabled(),
-                       "关闭托盘会禁用托盘相关选项", steps)
-            dialog_result["handled"] = True
-        except Exception as exc:  # noqa: BLE001 - 必须带回外层后让进程失败
-            dialog_result["error"] = exc
-        finally:
-            if isinstance(dialog, QDialog):
-                dialog.reject()
+    title_origin = window.page_title.mapTo(window, QPoint())
+    QTest.mouseClick(window.logs_btn, Qt.LeftButton)
+    app.processEvents()
+    _check(window.log_page.isVisible() and window.log_page.scope.currentText() == "软件总体",
+           "左侧运行日志栏目可打开", steps)
+    _check(window.page_title.text() == "运行日志" and window.page_title.mapTo(window, QPoint()) == title_origin,
+           "运行日志标题与直播监测对齐", steps)
+    QTest.mouseClick(window.monitor_btn, Qt.LeftButton)
+    app.processEvents()
+    _check(window.monitor_page.isVisible(), "可返回直播监测", steps)
 
-    QTimer.singleShot(100, operate_dialog)
     QTest.mouseClick(window.settings_btn, Qt.LeftButton)
-    if "error" in dialog_result:
-        raise dialog_result["error"]
-    _check(bool(dialog_result.get("handled")), "设置对话框可取消关闭", steps)
+    app.processEvents()
+    form = window.settings_form
+    _check(form.isVisible() and app.activeModalWidget() is None and window.settings_btn.isChecked(),
+           "设置在主窗口打开", steps)
+    _check(window.page_title.text() == "设置" and window.page_title.mapTo(window, QPoint()) == title_origin,
+           "设置标题与直播监测对齐", steps)
+    scroll = form.findChild(QScrollArea)
+    _check(scroll is not None, "设置内容可以滚动", steps)
+    scroll.ensureWidgetVisible(form.cb_preview, 20, 20)
+    app.processEvents()
+    was_video = form.cb_preview.isChecked()
+    was_chat = form.cb_danmaku_preview.isChecked()
+    form.cb_preview.click()
+    _check(form.cb_preview.isChecked() != was_video and form.cb_danmaku_preview.isChecked() == was_chat,
+           "可独立切换直播画面预览", steps)
+    form.cb_danmaku_preview.click()
+    _check(form.cb_danmaku_preview.isChecked() != was_chat and form.cb_preview.isChecked() != was_video,
+           "可独立切换实时弹幕预览", steps)
 
-    library_result: dict[str, object] = {}
+    scroll.ensureWidgetVisible(form.theme_mode, 20, 20)
+    app.processEvents()
+    dropdown = form.theme_mode
+    dropdown.setCurrentIndex(dropdown.findData("light"))
+    dropdown.setFocus()
+    QTest.keyClick(dropdown, Qt.Key_F4)
+    app.processEvents()
+    _check(dropdown.options.isVisible(), "下拉菜单可展开", steps)
+    QTest.keyClick(dropdown.options, Qt.Key_Down)
+    QTest.keyClick(dropdown.options, Qt.Key_Down)
+    QTest.keyClick(dropdown.options, Qt.Key_Return)
+    _check(dropdown.currentData() == "system" and not dropdown.options.isVisible(),
+           "设置页可用键盘选择跟随系统", steps)
 
-    def operate_library() -> None:
-        dialog = app.activeModalWidget()
-        try:
-            _check(dialog is not None, "录像库窗口已打开", steps)
-            _check(dialog.windowTitle() == "录像库与处理队列", "录像库窗口标题正确", steps)
-            library_tabs = dialog.findChild(QTabWidget)
-            _check(library_tabs is not None and library_tabs.count() == 3,
-                   "录像库、处理队列与弹幕搜索标签存在", steps)
-            for index in range(3):
-                QTest.mouseClick(library_tabs.tabBar(), Qt.LeftButton,
-                                 pos=library_tabs.tabBar().tabRect(index).center())
-                app.processEvents()
-                _check(library_tabs.currentIndex() == index,
-                       "录像库标签页 %d 可点击" % (index + 1), steps)
-            library_result["handled"] = True
-        except Exception as exc:  # noqa: BLE001 - 必须带回外层后让进程失败
-            library_result["error"] = exc
-        finally:
-            if isinstance(dialog, QDialog):
-                dialog.reject()
+    menu = window.theme_btn.menu()
+    opened = []
 
-    QTimer.singleShot(100, operate_library)
+    def choose_system_theme():
+        opened.append(menu.isVisible())
+        if menu.isVisible():
+            menu.setActiveAction(window.theme_actions["system"])
+            QTest.keyClick(menu, Qt.Key_Return)
+            menu.hide()
+
+    QTimer.singleShot(0, choose_system_theme)
+    QTest.mouseClick(window.theme_btn, Qt.LeftButton)
+    app.processEvents()
+    _check(opened == [True] and window.settings.theme == "system"
+           and window.theme_actions["system"].isChecked(), "侧栏主题菜单可选择跟随系统", steps)
+
+    scroll.ensureWidgetVisible(form.cb_ask_on_close, 20, 20)
+    was_asking = form.cb_ask_on_close.isChecked()
+    form.cb_ask_on_close.click()
+    _check(form.close_action.isEnabled() == was_asking, "可切换关闭询问及默认操作", steps)
+    form.cb_ask_on_close.click()
+
+    scroll.ensureWidgetVisible(form.cb_embed, 20, 20)
+    app.processEvents()
+    was_embed = form.cb_embed.isChecked()
+    form.cb_embed.setFocus()
+    QTest.keyClick(form.cb_embed, Qt.Key_Space)
+    _check(form.cb_sub_replace.isEnabled() != was_embed, "字幕总开关会联动子选项", steps)
+    if form.cb_tray.isChecked():
+        scroll.ensureWidgetVisible(form.cb_tray, 20, 20)
+        form.cb_tray.setFocus()
+        QTest.keyClick(form.cb_tray, Qt.Key_Space)
+        _check(not form.cb_tray.isChecked(), "托盘开关可操作", steps)
+        _check(not form.cb_notify.isEnabled(), "关闭托盘会禁用托盘通知", steps)
+
     QTest.mouseClick(window.library_btn, Qt.LeftButton)
-    if "error" in library_result:
-        raise library_result["error"]
-    _check(bool(library_result.get("handled")), "录像库窗口可关闭", steps)
+    app.processEvents()
+    library = window.library_page
+    _check(library.isVisible() and app.activeModalWidget() is None and window.library_btn.isChecked(),
+           "录像库在主窗口打开", steps)
+    _check(window.page_title.text() == "录像库" and window.page_title.mapTo(window, QPoint()) == title_origin,
+           "录像库标题与直播监测对齐", steps)
+    tabs = library.tabs
+    _check(tabs.count() == 3, "录像、处理队列与弹幕搜索标签存在", steps)
+    for index in range(tabs.count()):
+        QTest.mouseClick(tabs.tabBar(), Qt.LeftButton, pos=tabs.tabBar().tabRect(index).center())
+        _check(tabs.currentIndex() == index, "录像库标签页 %d 可点击" % (index + 1), steps)
+    QTest.mouseClick(window.settings_btn, Qt.LeftButton)
+    _check(form.isVisible() and form.cb_preview.isChecked() != was_video, "页面切换后保留设置草稿", steps)
+    form.buttons.button(QDialogButtonBox.Cancel).click()
+    _check(window.settings_form.cb_preview.isChecked() == was_video, "可撤销设置草稿", steps)
+    QTest.mouseClick(window.monitor_btn, Qt.LeftButton)
 
     _exercise_recording_features(app, steps)
 
@@ -161,6 +195,25 @@ def exercise(window) -> list[str]:
     _check(window.more_btn.menu() is not None
            and len(window.more_btn.menu().actions()) >= 3,
            "低频操作已收进更多菜单", steps)
+
+    if window.settings.ask_on_close:
+        choice = []
+
+        def cancel_close() -> None:
+            dialog = app.activeModalWidget()
+            if isinstance(dialog, CloseDialog):
+                choice.extend((dialog.minimize_btn.text(), dialog.exit_btn.text()))
+                QTest.keyClick(dialog, Qt.Key_Escape)
+            elif dialog is not None:
+                dialog.reject()
+
+        QTimer.singleShot(0, cancel_close)
+        if window.caption.isVisible():
+            QTest.mouseClick(window.close_btn, Qt.LeftButton)
+        else:
+            window.close()
+        _check(choice and choice[0].startswith("最小化") and choice[1] == "直接退出"
+               and window.isVisible(), "关闭时可选择最小化、退出或取消", steps)
 
     return steps
 
@@ -177,8 +230,14 @@ def _exercise_recording_features(app, steps):
     profile.show()
     profile.independent.setFocus()
     QTest.keyClick(profile.independent, Qt.Key_Space)
-    _check(profile.quality.isEnabled(), "独立录制方案可启用", steps)
-    profile.quality.setCurrentIndex(profile.quality.findData("HD1"))
+    _check(profile.form.quality.isEnabled(), "独立录制方案可启用", steps)
+    profile.form.quality.setCurrentIndex(profile.form.quality.findData("HD1"))
+    tabs = profile.form.recording_tabs
+    _check(tabs.count() == 3, "主播方案包含三个录制标签页", steps)
+    QTest.mouseClick(tabs.tabBar(), Qt.LeftButton, pos=tabs.tabBar().tabRect(2).center())
+    app.processEvents()
+    _check(tabs.currentIndex() == 2 and profile.form.sub_style.isVisible(),
+           "可切换主播方案的弹幕字幕设置", steps)
     profile.apply_to(settings)
     _check(settings.effective_for("123").quality == "HD1" and settings.quality == "origin",
            "独立方案不改变全局设置", steps)

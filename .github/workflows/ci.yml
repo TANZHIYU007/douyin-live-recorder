@@ -102,7 +102,7 @@ jobs:
       - name: 保存 Lite 测试包
         uses: actions/upload-artifact@v4
         with:
-          name: Lumina-Windows-Lite-${{ github.sha }}
-          path: dist/Lumina-Lite.exe
+          name: StreamRec-Windows-Lite-${{ github.sha }}
+          path: dist/StreamRec-Lite.exe
           if-no-files-found: error
           retention-days: 14

@@ -67,7 +67,7 @@ class Report:
 
     def render(self, target: str) -> str:
         lines = [
-            "拾光 Lumina 链路诊断  %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+            "StreamRec 链路诊断  %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
             "目标直播间: %s" % target,
             "运行方式: %s" % ("打包版" if runtime.is_frozen() else "源码"),
             "系统: %s %s / Python %s" % (platform.system(), platform.release(),

@@ -18,15 +18,16 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import requests
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont
-from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout,
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QFont
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QFrame, QGridLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow,
-                               QMessageBox, QPlainTextEdit, QPushButton,
-                               QMenu, QSplitter, QTabWidget, QTableView, QVBoxLayout,
-                               QWidget, QFileDialog)
+                               QListWidget, QListWidgetItem,
+                               QMessageBox, QPushButton, QSizePolicy,
+                               QScrollArea, QSplitter, QStackedWidget, QTabWidget,
+                               QTableView, QToolButton, QVBoxLayout, QWidget, QFileDialog)
 
+from .. import APP_NAME, APP_TITLE
 from .. import room as room_mod
 from .. import paths, runtime, subtitle, video
 from ..manager import PROCESSING, RECORDING, RoomManager
@@ -36,18 +37,19 @@ from ..utils import (UA, add_rotating_file_log, clock, log_dir,
                      quiet_noisy_loggers, setup_console)
 from ..utils import human_size as _human
 from . import theme
+from .chrome import CloseDialog, WorkspaceWindow
 from .first_run import ensure_runtime
-from .icons import app_icon
+from .icons import app_icon, app_pixmap, navigation_icon
+from .library import RecordingLibraryPage
+from .logs import LogPage, QueueLogHandler
 from .preview_feed import PreviewFeed
-from .settings import AppSettings, RoomProfileDialog, SettingsDialog
+from .room_details import RoomDetailsDialog
+from .settings import AppSettings, RoomProfileDialog, SettingsForm
 from .tray import Tray
-from .widgets import (Card, DanmakuModel, KindFilter, PreviewView, RoomHeader,
-                      RoomRow, StatTile, set_pill)
+from .widgets import (Card, ComboBox, DanmakuModel, ElidedLabel, KindFilter, PopupMenu, PreviewView,
+                      RoomHeader, RoomRow, SectionHeading, separator)
 
 log = logging.getLogger("ui")
-
-APP_NAME = "拾光"
-APP_TITLE = "拾光 · 抖音直播录制"
 
 # 弹幕面板的显示档位，只影响看什么，不影响存什么
 VIEW_FILTERS = [
@@ -56,10 +58,14 @@ VIEW_FILTERS = [
     None,
 ]
 
-SPLIT_GAP = 14          # 分隔条宽度，同时也是左右两栏之间的视觉间距
-TAB_BAR_HEIGHT = 31     # 标签栏高度，预览列顶上要留同样高度才能和它对齐
-TAB_GAP = 8
-MIN_TABLE_WIDTH = 430   # 弹幕表最窄也要这么宽，不然内容列没法看
+SPLIT_GAP = 16
+SIDEBAR_BREAKPOINT = 1140
+PREVIEW_BREAKPOINT = 650
+MIN_TABLE_WIDTH = 326
+VIDEO_HELP = ("选中正在录制的房间可预览直播画面。"
+              "可在设置中的「预览」调整画面清晰度、帧率和显示开关。")
+CHAT_HELP = ("「聊天与互动」包含聊天、表情、礼物、关注和粉丝团。"
+             "要选择写入哪些事件，请到设置中的「记录哪些事件」。")
 
 
 def fit_window_dimensions(available_width: int,
@@ -67,45 +73,38 @@ def fit_window_dimensions(available_width: int,
     """按屏幕工作区算出宽、高和最小宽高，供窗口与兼容性测试共用。"""
     width = min(max(640, min(1320, available_width - 40)), available_width)
     height = min(max(480, min(860, available_height - 40)), available_height)
-    return width, height, min(1080, width), min(700, height)
-
-
-class QueueLogHandler(logging.Handler):
-    """界面上那块「运行日志」。
-
-    刻意只收 INFO 及以上：根 logger 开到 DEBUG 是为了让日志**文件**能记全，
-    界面上跟着刷 DEBUG 的话，有用的信息会被握手细节和心跳淹掉。
-    """
-
-    def __init__(self, limit: int = 5000):
-        super().__init__(level=logging.INFO)
-        self.lines: deque = deque(maxlen=limit)
-        self._lock = threading.Lock()
-        self.setFormatter(logging.Formatter("%(asctime)s  %(name)-12s %(message)s",
-                                            datefmt="%H:%M:%S"))
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            line = self.format(record)
-        except Exception:               # noqa: BLE001 - 日志失败不能拖垮录制
-            return
-        with self._lock:
-            self.lines.append(line)
-
-    def drain(self, limit: int = 200) -> List[str]:
-        with self._lock:
-            return [self.lines.popleft() for _ in range(min(limit, len(self.lines)))]
+    return width, height, min(940, width), min(560, height)
 
 
 class Bridge(QObject):
     """一次性事件的信号出口，可以从任意线程 emit。"""
 
-    room_resolved = Signal(str, object)     # web_rid, RoomInfo
+    room_resolved = Signal(str, object, bool)  # 房间号、房间信息、是否手动添加
     resolve_failed = Signal(str)
     avatar_ready = Signal(str, bytes)
 
 
-class MainWindow(QMainWindow):
+class _DetailsPanel(QWidget):
+    width_changed = Signal(int)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.width_changed.emit(event.size().width())
+
+
+class _PageHeaders(QStackedWidget):
+    """页眉只为当前页的工具留出空间。"""
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.sizeHint() if page is not None else QSize()
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page is not None else QSize()
+
+
+class MainWindow(WorkspaceWindow):
     def __init__(self):
         super().__init__()
         self.settings = AppSettings.load()
@@ -128,6 +127,8 @@ class MainWindow(QMainWindow):
         self.avatars: Dict[str, bytes] = {}
         self.preview_feed = PreviewFeed(self)
         self._ffmpeg = ""
+        self.room_details: RoomDetailsDialog | None = None
+        self.settings_form: SettingsForm | None = None
 
         # 上一次看到的状态，用来认出「开播了」和「收工了」这两个瞬间
         self._room_states: Dict[str, str] = {}
@@ -151,14 +152,14 @@ class MainWindow(QMainWindow):
             threading.Thread(target=self._refresh_saved_rooms,
                              args=(list(self.settings.rooms),),
                              name="ui-restore", daemon=True).start()
-        self._log("%s 已就绪。输入直播间号或链接，点「添加」加入监测列表。" % APP_NAME)
+        self._log(f"{APP_NAME} 已就绪。")
 
     def _fit_to_screen(self) -> None:
         """在小屏和高缩放笔记本上也保证整个主窗口可见。"""
         screen = self.screen() or QApplication.primaryScreen()
         if screen is None:
             self.resize(1320, 860)
-            self.setMinimumSize(1080, 700)
+            self.setMinimumSize(940, 560)
             return
         available = screen.availableGeometry()
         width, height, minimum_width, minimum_height = fit_window_dimensions(
@@ -191,287 +192,513 @@ class MainWindow(QMainWindow):
     def _build(self) -> None:
         root = QWidget()
         root.setObjectName("root")
-        outer = QVBoxLayout(root)
+        outer = QHBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addWidget(self._build_topbar())
-
-        split = QSplitter(Qt.Horizontal)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(SPLIT_GAP)
-        split.addWidget(self._build_left())
-        split.addWidget(self._build_right())
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setSizes([296, 1004])
+        outer.addWidget(self._build_sidebar())
 
         body = QWidget()
-        body_lay = QHBoxLayout(body)
-        body_lay.setContentsMargins(16, 14, 16, 14)
-        body_lay.addWidget(split)
-        outer.addWidget(body, 1)
+        layout = QVBoxLayout(body)
+        self.workspace_layout = layout
+        monitor_toolbar = self._build_toolbar()
+
+        self.workspace_split = QSplitter(Qt.Horizontal)
+        self.workspace_split.setChildrenCollapsible(False)
+        self.workspace_split.setHandleWidth(SPLIT_GAP)
+        self.rooms_card = self._build_left()
+        self.workspace_split.addWidget(self.rooms_card)
+        self.workspace_split.addWidget(self._build_right())
+        self.workspace_split.setStretchFactor(0, 0)
+        self.workspace_split.setStretchFactor(1, 1)
+        self.workspace_split.setSizes([252, 800])
+        layout.addWidget(self.workspace_split, 1)
+        viewport = QScrollArea()
+        viewport.setFrameShape(QFrame.NoFrame)
+        viewport.setWidgetResizable(True)
+        viewport.setWidget(body)
+        self.monitor_page = viewport
+        self.log_page = LogPage()
+        self.library_page = RecordingLibraryPage(self.settings, self.post_queue)
+        self.settings_page = QWidget()
+        self.settings_layout = QVBoxLayout(self.settings_page)
+
+        self.workspace = QStackedWidget()
+        self.page_headers = _PageHeaders()
+        pages = (
+            (self.monitor_page, monitor_toolbar, "直播监测"),
+            (self.library_page, self.library_page.toolbar, "录像库"),
+            (self.log_page, self.log_page.toolbar, "运行日志"),
+            (self.settings_page, QWidget(), "设置"),
+        )
+        self.page_titles = [title for _page, _toolbar, title in pages]
+        for page, toolbar, _title in pages:
+            self.workspace.addWidget(page)
+            self.page_headers.addWidget(toolbar)
+        self.page_headers.currentChanged.connect(self.page_headers.updateGeometry)
+
+        header = QWidget()
+        header.setProperty("captionDrag", True)
+        self.page_title = SectionHeading(self.page_titles[0], style="pageTitle")
+        self.page_title.setFixedHeight(theme.HEADER_HEIGHT)
+        self.header_layout = QGridLayout(header)
+        self.header_layout.setHorizontalSpacing(14)
+        self.header_layout.setVerticalSpacing(10)
+        self.header_layout.setColumnStretch(1, 1)
+        self.header_layout.addWidget(self.page_title, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        self.header_layout.addWidget(self.build_caption(), 0, 2, Qt.AlignVCenter)
+        self._toolbar_stacked = None
+        self.workspace.currentChanged.connect(self._sync_page_header)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(header)
+        content_layout.addWidget(self.workspace, 1)
+        outer.addWidget(content, 1)
         self.setCentralWidget(root)
+        self._resize_workspace(self.width())
+        self._refresh_counts()
 
-    def _build_topbar(self) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("topbar")
-        bar.setFixedHeight(66)
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(20, 0, 18, 0)
-        lay.setSpacing(10)
+    def _build_sidebar(self) -> QWidget:
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        lay = QVBoxLayout(self.sidebar)
+        lay.setContentsMargins(12, 25, 12, 18)
+        lay.setSpacing(5)
 
-        name = QLabel(APP_NAME)
-        name.setObjectName("brandName")
-        name.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        name.setFixedWidth(136)
-        lay.addWidget(name)
+        brand_host = QWidget()
+        brand_host.setProperty("captionDrag", True)
+        brand = QHBoxLayout(brand_host)
+        brand.setContentsMargins(3, 0, 0, 0)
+        brand.setSpacing(8)
+        icon = QLabel()
+        icon.setFixedSize(34, 34)
+        ratio = self.devicePixelRatioF()
+        mark = app_pixmap(round(34 * ratio))
+        mark.setDevicePixelRatio(ratio)
+        icon.setPixmap(mark)
+        icon.setAccessibleName(APP_NAME)
+        self.brand_name = QLabel(APP_NAME)
+        self.brand_name.setObjectName("brandName")
+        brand.addWidget(icon)
+        brand.addWidget(self.brand_name)
+        brand.addStretch(1)
+        lay.addWidget(brand_host)
+        lay.addSpacing(24)
 
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("直播间号 / https://live.douyin.com/… / v.douyin.com 短链")
-        self.input.setMinimumWidth(280)
-        self.input.setClearButtonEnabled(True)
-        lay.addWidget(self.input, 1)
-
-        self.add_btn = QPushButton("添加")
-        self.add_btn.setObjectName("ghost")
-        self.add_btn.setMinimumWidth(72)
-        lay.addWidget(self.add_btn)
-
-        self.settings_btn = QPushButton("设置")
-        self.settings_btn.setObjectName("ghost")
+        self.monitor_btn = self._nav_button("直播监测")
+        self.library_btn = self._nav_button("录像库")
+        self.logs_btn = self._nav_button("运行日志")
+        self.settings_btn = self._nav_button("设置")
+        self.navigation = QButtonGroup(self)
+        for button in (self.monitor_btn, self.library_btn, self.logs_btn, self.settings_btn):
+            button.setCheckable(True)
+            self.navigation.addButton(button)
+        self.monitor_btn.setChecked(True)
+        for button in (self.monitor_btn, self.library_btn, self.logs_btn):
+            lay.addWidget(button)
+        lay.addStretch(1)
+        lay.addWidget(separator())
+        self.theme_btn = self._nav_button(theme.THEME_MODES[self.settings.theme])
+        theme_menu = PopupMenu(self.theme_btn)
+        theme_menu.setObjectName("themeMenu")
+        theme_menu.setMinimumWidth(142)
+        theme_group = QActionGroup(theme_menu)
+        self.theme_actions = {}
+        for mode, label in theme.THEME_MODES.items():
+            action = theme_menu.addAction(label)
+            action.setData(mode)
+            action.setCheckable(True)
+            theme_group.addAction(action)
+            self.theme_actions[mode] = action
+        self.theme_actions[self.settings.theme].setChecked(True)
+        theme_group.triggered.connect(self._choose_theme)
+        self.theme_btn.setMenu(theme_menu)
+        self.theme_btn.setPopupMode(QToolButton.InstantPopup)
+        lay.addWidget(self.theme_btn)
         lay.addWidget(self.settings_btn)
+        self._sidebar_compact = None
+        return self.sidebar
 
-        self.library_btn = QPushButton("录像库")
-        self.library_btn.setObjectName("ghost")
-        lay.addWidget(self.library_btn)
+    @staticmethod
+    def _nav_button(text: str) -> QToolButton:
+        button = QToolButton()
+        button.setText(text)
+        button.setObjectName("navItem")
+        button.setAccessibleName(text)
+        button.setToolTip(text)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setFixedHeight(42)
+        button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        return button
 
-        self.start_all_btn = QPushButton("全部开始")
-        self.start_all_btn.setObjectName("primary")
-        self.start_all_btn.setCursor(Qt.PointingHandCursor)
-        lay.addWidget(self.start_all_btn)
+    def _refresh_sidebar_icons(self) -> None:
+        colors = theme.palette()
+        preference = self.settings.theme
+        label = theme.THEME_MODES[preference]
+        description = "主题 · " + label
+        if preference == "system":
+            description += "（当前为%s）" % theme.THEME_MODES[theme.current()]
+        self.theme_btn.setText(label)
+        self.theme_btn.setToolTip(description)
+        self.theme_btn.setAccessibleName(description)
+        for button, glyph in (
+            (self.monitor_btn, "monitor"), (self.library_btn, "library"),
+            (self.logs_btn, "logs"), (self.settings_btn, "settings"),
+            (self.theme_btn, preference),
+        ):
+            spacing = 0 if self._sidebar_compact else 7
+            button.setIcon(navigation_icon(glyph, colors["text"], trailing_space=spacing))
+            button.setIconSize(QSize(20 + spacing, 20))
+        self.add_btn.setIcon(navigation_icon("add", colors["on_accent"]))
+        self.empty_mark.setPixmap(navigation_icon("monitor", colors["dim"]).pixmap(24))
 
-        self.stop_all_btn = QPushButton("全部停止")
-        self.stop_all_btn.setObjectName("stopBtn")
-        self.stop_all_btn.setCursor(Qt.PointingHandCursor)
-        lay.addWidget(self.stop_all_btn)
+    def _resize_workspace(self, width: int) -> None:
+        compact = width < SIDEBAR_BREAKPOINT
+        if compact != self._sidebar_compact:
+            self._sidebar_compact = compact
+            self.sidebar.setFixedWidth(64 if compact else 166)
+            margin = 16 if compact else 24
+            top = 17 if compact else 22
+            self.header_layout.setContentsMargins(margin, top, margin, 16)
+            for layout in (self.workspace_layout, self.library_page.layout(),
+                           self.log_page.layout(), self.settings_layout):
+                layout.setContentsMargins(margin, 0, margin, margin)
+            self.brand_name.setVisible(not compact)
+            style = Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon
+            for button in (self.monitor_btn, self.library_btn, self.logs_btn,
+                           self.settings_btn, self.theme_btn):
+                button.setToolButtonStyle(style)
+            self.theme_btn.setProperty("iconOnly", compact)
+            self.theme_btn.style().unpolish(self.theme_btn)
+            self.theme_btn.style().polish(self.theme_btn)
+            self._refresh_sidebar_icons()
+        self._position_page_tools(width)
+
+    def _sync_page_header(self, index: int) -> None:
+        self.page_title.setText(self.page_titles[index])
+        self.page_headers.setCurrentIndex(index)
+        self.page_headers.setVisible(self.workspace.currentWidget() is not self.settings_page)
+        self._position_page_tools(self.width())
+
+    def _position_page_tools(self, width: int) -> None:
+        stacked = width < 720 and self.workspace.currentWidget() in (self.monitor_page, self.log_page)
+        if stacked == self._toolbar_stacked:
+            return
+        self._toolbar_stacked = stacked
+        self.header_layout.removeWidget(self.page_headers)
+        if stacked:
+            self.header_layout.addWidget(self.page_headers, 1, 0, 1, 3)
+        else:
+            self.header_layout.addWidget(self.page_headers, 0, 1)
+        self.input.setMaximumWidth(520 if stacked else 356)
+
+    def _build_toolbar(self) -> QWidget:
+        bar = QWidget()
+        add_room = QHBoxLayout(bar)
+        add_room.setContentsMargins(0, 0, 0, 0)
+        add_room.setSpacing(8)
+        add_room.addStretch()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("输入抖音直播间号或链接")
+        self.input.setObjectName("roomInput")
+        self.input.setAccessibleName("直播间地址")
+        self.input.setMinimumWidth(180)
+        self.input.setMaximumWidth(356)
+        self.input.setFixedHeight(theme.HEADER_HEIGHT)
+        self.input.setClearButtonEnabled(True)
+        add_room.addWidget(self.input, 1)
+
+        self.add_btn = QPushButton("添加房间")
+        self.add_btn.setObjectName("primary")
+        self.add_btn.setMinimumWidth(112)
+        self.add_btn.setIconSize(QSize(17, 17))
+        self.add_btn.setFixedHeight(theme.HEADER_HEIGHT)
+        self.add_btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.add_btn.setCursor(Qt.PointingHandCursor)
+        add_room.addWidget(self.add_btn)
         return bar
 
     def _build_left(self) -> QWidget:
-        panel = QWidget()
-        panel.setObjectName("settingsHost")
-        panel.setMinimumWidth(264)
-        panel.setMaximumWidth(420)
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        panel = Card()
+        panel.setMinimumWidth(204)
+        panel.setMaximumWidth(360)
+        panel.layout().setContentsMargins(14, 15, 14, 14)
+        lay = panel.body
 
         head = QHBoxLayout()
-        title = QLabel("监测列表")
-        title.setObjectName("cardTitle")
-        self.count_label = QLabel("0 个房间")
-        self.count_label.setObjectName("hint")
-        head.addWidget(title)
-        head.addStretch(1)
-        head.addWidget(self.count_label)
+        title = SectionHeading("房间列表")
+        self.count_label = QLabel("0 个")
+        self.count_label.setObjectName("roomCount")
+        head.addWidget(title, 1)
+        head.addWidget(self.count_label, 0, Qt.AlignVCenter)
         lay.addLayout(head)
+        lay.addWidget(separator())
 
         self.room_list = QListWidget()
-        self.room_list.setSpacing(0)
-        self.room_list.setUniformItemSizes(False)
+        self.room_list.setObjectName("roomList")
+        self.room_list.setAccessibleName("监测房间")
         self.room_list.setSelectionMode(QListWidget.SingleSelection)
+        self.room_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.room_list.setSpacing(0)
+
         lay.addWidget(self.room_list, 1)
 
+        lay.addWidget(separator())
+        self.summary = ElidedLabel("录制中 0 个")
+        self.summary.setObjectName("roomSummary")
+        lay.addWidget(self.summary)
+        batch = QHBoxLayout()
+        batch.setSpacing(8)
+        self.start_all_btn = QPushButton("全部开始")
+        self.start_all_btn.setObjectName("ghost")
+        self.stop_all_btn = QPushButton("全部停止")
+        self.stop_all_btn.setObjectName("stopBtn")
+        for button in (self.start_all_btn, self.stop_all_btn):
+            button.setFixedHeight(36)
+            button.setCursor(Qt.PointingHandCursor)
+            batch.addWidget(button, 1)
+        lay.addLayout(batch)
+        return panel
+
+    def _build_room_actions(self) -> QHBoxLayout:
         self.toggle_btn = QPushButton("开始")
         self.toggle_btn.setObjectName("primary")
+        self.toggle_btn.setFixedHeight(40)
+        self.toggle_btn.setMinimumWidth(76)
+        self.toggle_btn.setEnabled(False)
+        self.toggle_btn.setAccessibleName("开始或停止选中的房间")
+        self.details_btn = QPushButton("详情")
+        self.details_btn.setObjectName("ghost")
+        self.details_btn.setFixedHeight(40)
+        self.details_btn.setEnabled(False)
+        self.details_btn.setAccessibleName("房间详情")
+        self.details_btn.setToolTip("查看房间号、在线人数、本场写入量及文件。")
         self.more_btn = QPushButton("更多")
         self.more_btn.setObjectName("ghost")
-        menu = QMenu(self.more_btn)
+        self.more_btn.setFixedHeight(40)
+        self.more_btn.setMinimumWidth(70)
+        self.more_btn.setAccessibleName("房间与文件操作")
         self.open_action = QAction("打开录制目录", self)
         self.profile_action = QAction("此主播的录制方案…", self)
         self.profile_action.setEnabled(False)
         self.subtitle_action = QAction("补做弹幕版…", self)
-        self.subtitle_action.setToolTip(
-            "挑一场历史录像的 .jsonl，把弹幕封装成它的字幕轨（不重新编码）")
         self.remove_action = QAction("移除房间", self)
+        self.remove_action.setEnabled(False)
+        self._add_room_menu(self.more_btn)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        for button in (self.details_btn, self.more_btn, self.toggle_btn):
+            button.setCursor(Qt.PointingHandCursor)
+            actions.addWidget(button)
+        return actions
+
+    def _add_room_menu(self, button: QPushButton) -> None:
+        menu = PopupMenu(button)
         menu.addAction(self.open_action)
         menu.addAction(self.profile_action)
         menu.addAction(self.subtitle_action)
         menu.addSeparator()
         menu.addAction(self.remove_action)
-        self.more_btn.setMenu(menu)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        actions.addWidget(self.toggle_btn, 2)
-        actions.addWidget(self.more_btn, 1)
-        lay.addLayout(actions)
-
-        self.summary = QLabel("—")
-        self.summary.setObjectName("hint")
-        lay.addWidget(self.summary)
-        return panel
+        button.setMenu(menu)
 
     def _build_right(self) -> QWidget:
-        panel = QWidget()
+        panel = _DetailsPanel()
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(SPLIT_GAP)
 
-        head_card = Card()
+        self.focus_card = Card()
+        self.focus_card.layout().setContentsMargins(18, 16, 18, 16)
+        self.room_heading = QBoxLayout(QBoxLayout.LeftToRight)
+        self.room_heading.setSpacing(12)
         self.header = RoomHeader()
-        head_card.body.addWidget(self.header)
+        self.room_heading.addWidget(self.header, 1)
+        self.room_heading.addLayout(self._build_room_actions())
+        self.focus_card.body.addLayout(self.room_heading)
+        lay.addWidget(self.focus_card)
 
-        grid = QGridLayout()
-        grid.setSpacing(10)
-        self.tile_time = StatTile("录制时长", "00:00:00")
-        self.tile_size = StatTile("已写入", "0 MB")
-        self.tile_chat = StatTile("弹幕", "0", accent="cyan")
-        self.tile_gift = StatTile("礼物 / 关注", "0", accent="accent")
-        for i, tile in enumerate((self.tile_time, self.tile_size,
-                                  self.tile_chat, self.tile_gift)):
-            grid.addWidget(tile, 0, i)
-        head_card.body.addLayout(grid)
+        self.preview_card = self._build_preview_card()
+        self.danmaku_card = self._build_danmaku_card()
+        self.lower_split = QSplitter(Qt.Horizontal)
+        self.lower_split.setChildrenCollapsible(False)
+        self.lower_split.setHandleWidth(SPLIT_GAP)
+        self.lower_split.addWidget(self.preview_card)
+        self.lower_split.addWidget(self.danmaku_card)
+        self.lower_split.setStretchFactor(0, 0)
+        self.lower_split.setStretchFactor(1, 1)
 
-        # 弹幕这一路出问题时的横幅。画面和弹幕是两路独立管道，弹幕断了画面
-        # 照录 —— 所以不能把整个房间标成「出错」，但必须当场看得见，否则就是
-        # 录完一整场才发现 jsonl 是空的。
-        self.warn_bar = QLabel()
-        self.warn_bar.setObjectName("warnBar")
-        self.warn_bar.setWordWrap(True)
-        self.warn_bar.hide()
-        head_card.body.addWidget(self.warn_bar)
-        lay.addWidget(head_card)
+        self.detail_tabs = QTabWidget()
+        tabs_card = Card()
+        tabs_card.body.addWidget(self.detail_tabs, 1)
+        self.preview_area = QStackedWidget()
+        self.preview_area.addWidget(self.lower_split)
+        self.preview_area.addWidget(tabs_card)
+        self._compact_preview = False
+        self._compact_tab = 0
+        self._side_preview_width = 292
+        self._preview_aspect = 0.0
+        self._shown_previews = (False, False)
+        lay.addWidget(self.preview_area, 1)
+        self.empty_workspace = Card()
+        empty_more = QPushButton("更多")
+        empty_more.setObjectName("ghost")
+        empty_more.setMinimumWidth(self.more_btn.minimumWidth())
+        empty_more.setFixedHeight(self.more_btn.minimumHeight())
+        empty_more.setAccessibleName("文件操作")
+        empty_more.setCursor(Qt.PointingHandCursor)
+        self._add_room_menu(empty_more)
+        self.empty_workspace.body.addWidget(empty_more, 0, Qt.AlignRight)
+        self.empty_workspace.body.addStretch(1)
+        self.empty_mark = QLabel()
+        self.empty_mark.setAlignment(Qt.AlignCenter)
+        self.empty_mark.setObjectName("emptyMonitorMark")
+        self.empty_mark.setFixedSize(56, 56)
+        self.empty_workspace.body.addWidget(self.empty_mark, 0, Qt.AlignHCenter)
+        empty = QLabel("暂无监测房间")
+        empty.setObjectName("monitorEmpty")
+        empty.setAlignment(Qt.AlignCenter)
+        empty.setWordWrap(True)
+        self.empty_workspace.body.addWidget(empty)
+        self.empty_workspace.body.addStretch(1)
+        lay.addWidget(self.empty_workspace, 1)
+        lay.addStretch()
 
-        # 画面自己会在内部按比例居中，所以直接扔进 splitter 让它铺满就行。
-        # 之前套了一层带 AlignHCenter 的容器，结果布局只给它 sizeHint 那么宽，
-        # 预览永远缩在最小尺寸。
-        self.preview_view = PreviewView()
+        self.details_panel = panel
+        panel.width_changed.connect(self._arrange_details)
+        self._arrange_details(panel.width())
+        return panel
 
-        tabs = QTabWidget()
+    def _build_danmaku_card(self) -> Card:
+        card = Card()
         self.model = DanmakuModel()
         self.filter = KindFilter()
         self.filter.setSourceModel(self.model)
         self.table = QTableView()
+        self.table.setObjectName("liveChat")
+        self.table.setAccessibleName("实时弹幕")
         self.table.setModel(self.filter)
-        self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(28)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(theme.TABLE_ROW_HEIGHT)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.setVerticalScrollMode(QTableView.ScrollPerItem)
         self.table.setWordWrap(False)
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        # 列宽用字体度量算，别拍脑袋写死 —— 换字体或换 DPI 时间就会被截成 00:01…
+        self.table.ensurePolished()
         fm = self.table.fontMetrics()
-        # +N 是留给 QSS 的 8px 内边距（左右各一份）和委托自己的边距，
-        # 少留了时间就会被省略成 00:01…
-        widths = (fm.horizontalAdvance("00:00:00") + 30,
-                  fm.horizontalAdvance("粉丝团") + 26,
-                  fm.horizontalAdvance("用户15838559") + 18)
-        for col, width, mode in ((0, widths[0], QHeaderView.Fixed),
-                                 (1, widths[1], QHeaderView.Fixed),
-                                 (2, widths[2], QHeaderView.Interactive)):
-            self.table.setColumnWidth(col, width)
-            header.setSectionResizeMode(col, mode)
+        widths = (
+            fm.horizontalAdvance("00:00:00") + 39,
+            fm.horizontalAdvance("粉丝团") + 19,
+            fm.horizontalAdvance("用户12345") + 20,
+        )
+        header.setMinimumSectionSize(38)
+        for col, width in enumerate(widths):
+            header.setSectionResizeMode(col, QHeaderView.Interactive if col == 2
+                                        else QHeaderView.Fixed)
+            header.resizeSection(col, width)
         header.setSectionResizeMode(3, QHeaderView.Stretch)
-        header.setMinimumSectionSize(40)
 
-        self.view_filter = QComboBox()
-        self.view_filter.addItems(["只看聊天", "聊天 + 礼物关注", "全部事件"])
+        self.view_filter = ComboBox()
+        self.view_filter.addItems(["只看聊天", "聊天与互动", "全部事件"])
         self.view_filter.setCurrentIndex(1)
-        self.view_filter.setFixedWidth(150)
-        self.feed_count = QLabel("0 条")
-        self.feed_count.setObjectName("hint")
-        filter_row = QWidget()
-        filter_lay = QHBoxLayout(filter_row)
-        filter_lay.setContentsMargins(4, 0, 2, 0)
-        filter_lay.setSpacing(8)
-        filter_lay.addWidget(QLabel("显示"))
-        filter_lay.addWidget(self.view_filter)
-        filter_lay.addStretch(1)
-        filter_lay.addWidget(self.feed_count)
+        self.view_filter.setObjectName("chatFilter")
+        self.view_filter.setAccessibleName("显示哪些弹幕事件")
+        self.view_filter.setToolTip(CHAT_HELP)
+        header_widget = QWidget()
+        header_widget.setFixedHeight(36)
+        heading = QHBoxLayout(header_widget)
+        heading.setContentsMargins(0, 0, 0, 0)
+        heading.setSpacing(8)
+        self.chat_heading = SectionHeading("实时弹幕")
+        heading.addWidget(self.chat_heading)
+        heading.addStretch(1)
+        heading.addWidget(self.view_filter, 0, Qt.AlignVCenter)
+        card.body.addWidget(header_widget)
+        card.body.addWidget(self.table, 1)
+        return card
 
-        wrapper = QFrame()
-        wrapper.setObjectName("card")
-        wrap_lay = QVBoxLayout(wrapper)
-        wrap_lay.setContentsMargins(6, 8, 6, 6)
-        wrap_lay.setSpacing(8)
-        wrap_lay.addWidget(filter_row)
-        wrap_lay.addWidget(self.table, 1)
-        tabs.addTab(wrapper, "弹幕")
+    def _build_preview_card(self) -> Card:
+        card = Card()
+        card.setMinimumWidth(194)
+        self.video_heading = SectionHeading("直播画面")
+        self.video_heading.setFixedHeight(36)
+        card.body.addWidget(self.video_heading)
+        self.preview_view = PreviewView()
+        card.body.addWidget(self.preview_view, 1)
+        return card
 
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(4000)
-        log_wrap = QFrame()
-        log_wrap.setObjectName("card")
-        log_lay = QVBoxLayout(log_wrap)
-        log_lay.setContentsMargins(6, 6, 6, 6)
-        log_lay.setSpacing(6)
-        log_lay.addWidget(self.log_view, 1)
+    def _arrange_details(self, width: int) -> None:
+        heading_direction = QBoxLayout.TopToBottom if width < 526 else QBoxLayout.LeftToRight
+        self.room_heading.setDirection(heading_direction)
+        show_video, show_chat = self.settings.preview, self.settings.danmaku_preview
+        both = show_video and show_chat
+        compact = both and width < PREVIEW_BREAKPOINT
+        self._arrange_preview(compact)
 
-        # 界面里这块只留最近几千行，而且关掉窗口就没了。真正排查问题要翻
-        # 的是落盘的那份，所以这里得有个够显眼的入口。
-        log_foot = QWidget()
-        foot_lay = QHBoxLayout(log_foot)
-        foot_lay.setContentsMargins(2, 0, 2, 0)
-        foot_lay.setSpacing(8)
-        self.log_hint = QLabel("这里只显示最近的日志，完整记录写在日志文件里")
-        self.log_hint.setObjectName("hint")
-        foot_lay.addWidget(self.log_hint)
-        foot_lay.addStretch(1)
-        self.log_dir_btn = QPushButton("打开日志目录")
-        self.log_dir_btn.setObjectName("ghost")
-        self.log_dir_btn.setToolTip(str(log_dir()))
-        foot_lay.addWidget(self.log_dir_btn)
-        log_lay.addWidget(log_foot)
-        tabs.addTab(log_wrap, "运行日志")
-        # 竖屏预览放左边、弹幕放右边，比上下叠更省地方；中缝可以拖。
-        # 预览外面套一列：顶上放个和右侧标签栏等高的标题，两边顶边就对齐了；
-        # 预览自己按画面比例决定高度，剩下的交给弹性空白，不留黑边。
-        preview_col = QWidget()
-        col = QVBoxLayout(preview_col)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(TAB_GAP)
-        col_title = QLabel("实时画面")
-        col_title.setObjectName("cardTitle")
-        col_title.setFixedHeight(TAB_BAR_HEIGHT)
-        col.addWidget(col_title)
-        col.addWidget(self.preview_view)
+        policy = self.preview_view.sizePolicy()
+        follow_aspect = both and not compact
+        if policy.hasHeightForWidth() != follow_aspect:
+            policy.setHeightForWidth(follow_aspect)
+            self.preview_view.setSizePolicy(policy)
+        if not compact:
+            self.preview_card.setVisible(show_video)
+            self.danmaku_card.setVisible(show_chat)
+            if both and self._shown_previews != (show_video, show_chat):
+                self._restore_preview_split()
+        self._shown_previews = (show_video, show_chat)
+        has_room = self.selected is not None
+        self.focus_card.setVisible(has_room)
+        self.preview_area.setVisible(has_room and (show_video or show_chat))
+        self.empty_workspace.setVisible(not has_room)
 
-        # 画面按比例收完高度后，这一列下面会空一大片。放本场产出的文件正好
-        # ——既填上了，也是用户真想知道的东西。
-        files_card = Card("本场文件")
-        self.files_list = QListWidget()
-        self.files_list.setObjectName("filesList")
-        self.files_list.setSelectionMode(QListWidget.NoSelection)
-        self.files_list.setFocusPolicy(Qt.NoFocus)
-        self.files_list.setMinimumHeight(60)
-        # 录像文件名很长，不关掉横向滚动条会撑出一条丑陋的滚动条
-        self.files_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.files_list.setTextElideMode(Qt.ElideRight)
-        self.files_list.setWordWrap(False)
-        files_card.body.addWidget(self.files_list)
-        col.addWidget(files_card, 1)
-        self._files_shown: List[str] = []
+    def _restore_preview_split(self) -> None:
+        width = self._side_preview_width
+        rest = max(MIN_TABLE_WIDTH, self.lower_split.width() - width - SPLIT_GAP)
+        self.lower_split.setSizes([width, rest])
 
-        lower = QSplitter(Qt.Horizontal)
-        lower.setChildrenCollapsible(False)
-        lower.setHandleWidth(SPLIT_GAP)
-        lower.addWidget(preview_col)
-        lower.addWidget(tabs)
-        self.lower_split = lower
-        self._preview_aspect = 0.0
-        lower.setStretchFactor(0, 0)
-        lower.setStretchFactor(1, 1)
-        lower.setSizes([264, 776])
-        lay.addWidget(lower, 1)
-        return panel
+    def _arrange_preview(self, compact: bool) -> None:
+        if self._compact_preview == compact:
+            return
+        self._compact_preview = compact
+        self.video_heading.setVisible(not compact)
+        self.chat_heading.setVisible(not compact)
+        cards = (self.preview_card, self.danmaku_card)
+        for card in cards:
+            card.set_embedded(compact)
+        if compact:
+            sizes = self.lower_split.sizes()
+            if len(sizes) == 2 and all(sizes):
+                self._side_preview_width = sizes[0]
+            self.detail_tabs.addTab(self.preview_card, "直播画面")
+            self.detail_tabs.addTab(self.danmaku_card, "实时弹幕")
+            self.detail_tabs.setTabToolTip(0, VIDEO_HELP)
+            self.detail_tabs.setCurrentIndex(self._compact_tab)
+            self.preview_area.setCurrentIndex(1)
+        else:
+            self._compact_tab = self.detail_tabs.currentIndex()
+            for index, card in enumerate(cards):
+                self.detail_tabs.removeTab(self.detail_tabs.indexOf(card))
+                self.lower_split.insertWidget(index, card)
+            self.lower_split.setStretchFactor(0, 0)
+            self.lower_split.setStretchFactor(1, 1)
+            self.preview_area.setCurrentWidget(self.lower_split)
+            self._restore_preview_split()
 
     def _connect(self) -> None:
         self.add_btn.clicked.connect(self._on_add)
         self.input.returnPressed.connect(self._on_add)
+        self.monitor_btn.clicked.connect(self._focus_monitor)
+        self.logs_btn.clicked.connect(self._show_logs)
+        self.details_btn.clicked.connect(self._open_room_details)
+        self._theme_connection = QApplication.styleHints().colorSchemeChanged.connect(
+            self._system_theme_changed)
         self.settings_btn.clicked.connect(self._open_settings)
         self.library_btn.clicked.connect(self._open_library)
         self.start_all_btn.clicked.connect(self._start_all)
@@ -480,7 +707,7 @@ class MainWindow(QMainWindow):
         self.remove_action.triggered.connect(self._remove_selected)
         self.open_action.triggered.connect(self._open_folder)
         self.profile_action.triggered.connect(self._open_profile)
-        self.log_dir_btn.clicked.connect(self._open_log_folder)
+        self.log_page.open_folder.clicked.connect(self._open_log_folder)
         self.subtitle_action.triggered.connect(self._embed_subtitles)
         self.preview_feed.frame.connect(self._on_preview_frame)
         self.room_list.currentItemChanged.connect(self._on_selection)
@@ -501,16 +728,22 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit_from_tray(self) -> None:
-        """托盘菜单里的「退出拾光」—— 这才是真退出。"""
+        """从托盘菜单退出程序。"""
         self._quitting = True
-        self._show_from_tray()      # 可能还要弹「有房间在录，确定退出吗」
-        self.close()
+        try:
+            self._show_from_tray()      # 可能还要弹「有房间在录，确定退出吗」
+            self.close()
+        finally:
+            self._quitting = False
 
     # -- 房间增删 ---------------------------------------------------------
 
     def _on_add(self) -> None:
         target = self.input.text().strip()
         if not target:
+            self.input.setFocus()
+            return
+        if not self.add_btn.isEnabled():
             return
         self.add_btn.setEnabled(False)
         self.add_btn.setText("解析中")
@@ -525,22 +758,25 @@ class MainWindow(QMainWindow):
         except Exception as exc:            # noqa: BLE001 - 报给界面
             self.bridge.resolve_failed.emit(str(exc))
             return
-        self.bridge.room_resolved.emit(rid, info)
+        self.bridge.room_resolved.emit(rid, info, True)
 
-    def _on_room_resolved(self, rid: str, info) -> None:
+    def _on_room_resolved(self, rid: str, info, manual: bool) -> None:
         known = rid in self.rows
-        if not known:                       # 只有手动添加才需要复位输入区
-            self.add_btn.setEnabled(True)
-            self.add_btn.setText("添加")
-            self.input.clear()
-        self._add_room(rid, info=info, start=not known)
-        if known:
+        if not manual and not known:
             return
-        self._log("已添加房间 %s（%s）" % (rid, info.nickname or "未知"))
+        if manual:
+            self.add_btn.setEnabled(True)
+            self.add_btn.setText("添加房间")
+            self.input.clear()
+        self._add_room(rid, info=info, start=manual and not known)
+        if manual:
+            self._select(rid)
+            if not known:
+                self._log("已添加房间 %s（%s）" % (rid, info.nickname or "未知"), rid)
 
     def _on_resolve_failed(self, message: str) -> None:
         self.add_btn.setEnabled(True)
-        self.add_btn.setText("添加")
+        self.add_btn.setText("添加房间")
         self._log("添加失败：%s" % message)
         QMessageBox.warning(self, APP_NAME, "解析直播间失败：\n%s" % message)
 
@@ -554,8 +790,8 @@ class MainWindow(QMainWindow):
 
         if rid in self.rows:
             # 已经在列表里（多半是配置恢复的），只补信息，别再建一行
-            if rid == self.selected and entry.info is not None:
-                self.header.show_room(entry.info, entry.state)
+            if rid == self.selected:
+                self._refresh_detail(entry)
             if start:
                 entry.start()
             return
@@ -569,6 +805,7 @@ class MainWindow(QMainWindow):
         self.rows[rid] = row
         self.items[rid] = item
         self.feeds[rid] = deque(maxlen=3000)
+        self.log_page.register_room(rid, entry.info.nickname if entry.info else "")
 
         if self.selected is None:
             self._select(rid)
@@ -586,7 +823,7 @@ class MainWindow(QMainWindow):
             except Exception:               # noqa: BLE001 - 补信息失败无所谓
                 continue
             if info.ok:
-                self.bridge.room_resolved.emit(rid, info)
+                self.bridge.room_resolved.emit(rid, info, False)
 
     def _avatar_worker(self, rid: str, url: str) -> None:
         try:
@@ -623,15 +860,13 @@ class MainWindow(QMainWindow):
         self.avatars.pop(rid, None)
         if self.preview_feed.rid == rid:
             self._stop_preview()
-        self.selected = None
         self._persist_rooms()
         self._refresh_counts()
-        self._log("已移除房间 %s" % rid)
-        if self.room_list.count():
+        self._log("已移除房间 %s" % rid, rid)
+        if self.room_list.count() and self.room_list.currentItem() is None:
             self.room_list.setCurrentRow(0)
-        else:
-            self.header.show_empty()
-            self.model.clear()
+        if self.selected == rid:
+            self._on_selection(self.room_list.currentItem(), None)
 
     def _persist_rooms(self) -> None:
         self.settings.rooms = [r.web_rid for r in self.manager.rooms()]
@@ -645,26 +880,28 @@ class MainWindow(QMainWindow):
             self.room_list.setCurrentItem(item)
 
     def _on_selection(self, current, _previous) -> None:
-        rid = current.data(Qt.UserRole) if current is not None else None
-        self.selected = rid
+        self.selected = current.data(Qt.UserRole) if current is not None else None
+        self._arrange_details(self.details_panel.width())
         self._stop_preview()
-        if rid is None:
-            self.header.show_empty()
-            self.model.clear()
-            return
-
-        entry = self.manager.get(rid)
-        if entry is not None and entry.info is not None:
-            self.header.show_room(entry.info, entry.state)
-        else:
-            self.header.show_empty()
-            self.header.nickname.setText(rid)
-        data = self.avatars.get(rid)
+        self.preview_view.clear_frame("暂无直播画面")
+        self.header.clear_avatar()
+        entry = self.manager.get(self.selected or "")
+        self._refresh_detail(entry)
+        data = self.avatars.get(self.selected or "")
         if data:
             self.header.set_avatar(data)
-        self.model.replace(list(self.feeds.get(rid, ())))
-        self._update_feed_count()
+        self._load_danmaku_history()
+
+    def _load_danmaku_history(self) -> None:
+        events = self.feeds.get(self.selected or "", ()) if self.settings.danmaku_preview else ()
+        self.model.replace(events)
         self.table.scrollToBottom()
+
+    def _room_name(self, entry) -> str:
+        if entry.info and entry.info.nickname:
+            return entry.info.nickname
+        item = self.items.get(entry.web_rid)
+        return "房间 %d" % (self.room_list.row(item) + 1) if item is not None else "直播间"
 
     def _toggle_selected(self) -> None:
         entry = self.manager.get(self.selected or "")
@@ -672,10 +909,10 @@ class MainWindow(QMainWindow):
             return
         if entry.active:
             entry.stop()
-            self._log("正在停止 %s…" % entry.display_name())
+            self._log("正在停止 %s…" % entry.display_name(), entry.web_rid)
         else:
             entry.start()
-            self._log("开始监测 %s" % entry.display_name())
+            self._log("开始监测 %s" % entry.display_name(), entry.web_rid)
 
     def _start_all(self) -> None:
         started = self.manager.start_all()
@@ -687,31 +924,70 @@ class MainWindow(QMainWindow):
 
     # -- 设置与主题 -------------------------------------------------------
 
+    def _open_room_details(self) -> None:
+        entry = self.manager.get(self.selected or "")
+        if entry is None:
+            return
+        dialog = RoomDetailsDialog(entry.web_rid, self._room_name(entry), self)
+        self.room_details = dialog
+        try:
+            self._refresh_detail(entry)
+            dialog.exec()
+        finally:
+            self.room_details = None
+            dialog.deleteLater()
+
     def _open_library(self) -> None:
-        from .library import RecordingLibraryDialog
-        RecordingLibraryDialog(self.settings, self.post_queue, self).exec()
+        self._show_workspace(self.library_page, self.library_btn)
 
     def _open_profile(self) -> None:
         entry = self.manager.get(self.selected or "")
         if entry is None:
             return
         dialog = RoomProfileDialog(self.settings, entry.web_rid, entry.display_name(), self)
-        if dialog.exec() == SettingsDialog.Accepted:
+        if dialog.exec() == RoomProfileDialog.Accepted:
             dialog.apply_to(self.settings)
             self.settings.save()
-            self._log("%s 的录制方案已保存，停止后重新开始生效。" % entry.display_name())
+            self._log("%s 的录制方案已保存，停止后重新开始生效。" % entry.display_name(),
+                      entry.web_rid)
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.settings, self)
-        if dialog.exec() != SettingsDialog.Accepted:
-            return
+        if self.settings_form is None:
+            self._reset_settings()
+        self._show_workspace(self.settings_page, self.settings_btn)
+
+    def _reset_settings(self) -> None:
+        old = self.settings_form
+        if old is not None:
+            self.settings_layout.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+        form = SettingsForm(self.settings, in_workspace=True)
+        self.settings_form = form
+        form.buttons.accepted.connect(self._save_settings)
+        form.buttons.rejected.connect(self._reset_settings)
+        self.settings_layout.addWidget(form)
+        if old is not None:
+            form.show_status("已恢复保存的设置")
+
+    def _save_settings(self) -> None:
+        form = self.settings_form
+        saved_settings = vars(self.settings).copy()
         before = (self.settings.headful, self.settings.keep_login)
         before_pv = (self.settings.preview_width, self.settings.preview_fps)
+        before_danmaku = self.settings.danmaku_preview
         before_verbose = self.settings.verbose_log
         before_tray = self.settings.tray
         before_theme = self.settings.theme
-        dialog.apply_to(self.settings)
-        self.settings.save()
+        form.apply_to(self.settings)
+        if self.settings.save() is False:
+            vars(self.settings).update(saved_settings)
+            form.show_status("保存失败，请检查配置目录权限")
+            return
+        form.out_edit.setText(self.settings.out_dir)
+        for kind, box in form.kind_boxes.items():
+            box.setChecked(kind in self.settings.kinds)
+        form.show_status("设置已保存")
         self._log("设置已保存。")
 
         if before_theme != self.settings.theme:
@@ -739,18 +1015,60 @@ class MainWindow(QMainWindow):
                 for rid in list(self.rows):
                     self.manager.add(rid)
                 self._log("浏览器选项已生效。")
+        self._arrange_details(self.details_panel.width())
+        if before_danmaku != self.settings.danmaku_preview:
+            self._load_danmaku_history()
         if not self.settings.preview:
             self._stop_preview()
+            self.preview_view.clear_frame("暂无直播画面")
         elif before_pv != (self.settings.preview_width, self.settings.preview_fps):
             # 宽度和帧率是 ffmpeg 的启动参数，只能重开一路才生效
             self._stop_preview()
             self.preview_view.clear_frame("正在按新设置重连…")
 
+    def _show_workspace(self, page: QWidget, button: QToolButton) -> None:
+        if page is not self.monitor_page:
+            self._stop_preview()
+        button.setChecked(True)
+        self.workspace.setCurrentWidget(page)
+
+    def _focus_monitor(self) -> None:
+        self._show_workspace(self.monitor_page, self.monitor_btn)
+        target = self.room_list if self.rows else self.input
+        target.setFocus()
+
+    def _show_logs(self) -> None:
+        self.log_page.append_lines(self.log_handler.drain())
+        self._show_workspace(self.log_page, self.logs_btn)
+
+    def _choose_theme(self, action: QAction) -> None:
+        previous = self.settings.theme
+        mode = action.data()
+        if mode != previous:
+            self.settings.theme = mode
+            if self.settings.save() is False:
+                self.settings.theme = previous
+                self.theme_actions[previous].setChecked(True)
+                self._log("主题设置保存失败。")
+                return
+            self._apply_theme(mode)
+        if self.settings_form is not None:
+            picker = self.settings_form.theme_mode
+            picker.setCurrentIndex(picker.findData(mode))
+
+    def _system_theme_changed(self) -> None:
+        if self.settings.theme == "system":
+            self._apply_theme("system")
+
     def _apply_theme(self, mode: str) -> None:
         theme.set_mode(mode)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(theme.stylesheet(mode))
+            app.setStyleSheet(theme.stylesheet())
+        self.theme_actions[mode].setChecked(True)
+        self._refresh_sidebar_icons()
+        self.refresh_caption()
+        self.preview_view.update()
         self.model.restyle()
         self.header._reset_avatar()
         data = self.avatars.get(self.selected or "")
@@ -773,7 +1091,8 @@ class MainWindow(QMainWindow):
 
     def _sync_preview(self, rid: str, entry) -> None:
         """预览只跟着当前选中的房间跑，切走就停，省资源。"""
-        want = (self.settings.preview and entry is not None
+        want = (self.settings.preview and self.preview_view.isVisible() and not self.isMinimized()
+                and entry is not None
                 and entry.state == RECORDING and entry.info is not None
                 and entry.info.living)
         if not want:
@@ -782,7 +1101,7 @@ class MainWindow(QMainWindow):
             # 没在录的房间会留着上一个房间的「正在连接画面…」，看着像卡住了
             self.preview_view.clear_frame(
                 "该房间未在录制" if entry is not None else
-                "选中正在录制的房间即可预览")
+                "暂无直播画面")
             return
         if self.preview_feed.rid == rid and self.preview_feed.alive:
             return
@@ -810,8 +1129,9 @@ class MainWindow(QMainWindow):
 
     def _on_preview_frame(self, img) -> None:
         """新帧到了就画一次 —— 节奏跟着直播源走，不再受定时器牵制。"""
-        self.preview_view.show_image(img)
-        self._fit_preview_column()
+        if self.settings.preview and self.preview_view.isVisible():
+            self.preview_view.show_image(img)
+            self._fit_preview_column()
 
     def _fit_preview_column(self) -> None:
         """按画面比例给预览列分一个合适的宽度。
@@ -823,18 +1143,18 @@ class MainWindow(QMainWindow):
         被一直覆盖回去。
         """
         aspect = self.preview_view._aspect
-        if abs(aspect - self._preview_aspect) < 0.01:
+        if (self._compact_preview or not self.settings.danmaku_preview
+                or abs(aspect - self._preview_aspect) < 0.01):
             return
         self._preview_aspect = aspect
 
         total = self.lower_split.width()
-        avail_h = max(120, self.lower_split.height() - TAB_BAR_HEIGHT - TAB_GAP)
-        want = int(avail_h * 0.72 * aspect)
-        # 上限有两条：不超过右侧一半，且必须给弹幕表留够宽度 —— 否则窄窗口下
-        # 横屏画面会把「内容」列挤到只剩百来像素，弹幕全被省略号吃掉
-        want = min(want, int(total * 0.45), total - MIN_TABLE_WIDTH - SPLIT_GAP)
-        want = max(200, want)
-        self.lower_split.setSizes([want, max(200, total - want - SPLIT_GAP)])
+        avail_h = max(120, self.lower_split.height() - 56)
+        want = int(avail_h * aspect) + 32
+        share = 0.54 if aspect >= 1.0 else 0.40
+        want = min(want, int(total * share), total - MIN_TABLE_WIDTH - SPLIT_GAP)
+        want = max(220, want)
+        self.lower_split.setSizes([want, max(MIN_TABLE_WIDTH, total - want - SPLIT_GAP)])
 
     def _stop_preview(self) -> None:
         self.preview_feed.stop()
@@ -842,8 +1162,7 @@ class MainWindow(QMainWindow):
     # -- 定时刷新 ---------------------------------------------------------
 
     def _on_tick(self) -> None:
-        for line in self.log_handler.drain():
-            self.log_view.appendPlainText(line)
+        self.log_page.append_lines(self.log_handler.drain())
 
         # 所有房间的弹幕都要收，不然切回去就断档了
         for entry in self.manager.rooms():
@@ -852,11 +1171,10 @@ class MainWindow(QMainWindow):
                 continue
             feed = self.feeds.setdefault(entry.web_rid, deque(maxlen=3000))
             feed.extend(events)
-            if entry.web_rid == self.selected:
+            if entry.web_rid == self.selected and self.settings.danmaku_preview:
                 bar = self.table.verticalScrollBar()
-                at_bottom = bar.value() >= bar.maximum() - 4
+                at_bottom = bar.value() == bar.maximum()
                 self.model.extend(events)
-                self._update_feed_count()
                 if at_bottom:
                     self.table.scrollToBottom()
 
@@ -871,7 +1189,6 @@ class MainWindow(QMainWindow):
 
     def _refresh_rows(self) -> None:
         recording = 0
-        total = 0
         for entry in self.manager.rooms():
             row = self.rows.get(entry.web_rid)
             if row is None:
@@ -880,33 +1197,26 @@ class MainWindow(QMainWindow):
             state = entry.state
             if state == RECORDING:
                 recording += 1
-            total += st.total_bytes
-
-            bits = []
-            if state == RECORDING:
-                bits.append(clock(st.elapsed))
-                bits.append(_human(st.total_bytes))
-            elif st.post:
-                bits.append(st.post[:30])
-            elif entry.error:
-                bits.append(entry.error[:28])
-            else:
-                bits.append("房间号 " + entry.web_rid)
-            chats = st.counts.get("chat", 0) + st.counts.get("emoji", 0)
-            if chats:
-                bits.append("💬 %d" % chats)
-            row.update_row(entry.display_name(), state, "  ·  ".join(bits))
-            row.setToolTip("独立录制方案" if entry.web_rid in self.settings.room_profiles
-                           else "跟随全局录制设置")
+            row.update_row(self._room_name(entry), state,
+                           clock(st.elapsed) if state == RECORDING else "")
+            if entry.info and entry.info.nickname:
+                self.log_page.register_room(entry.web_rid, entry.info.nickname)
             self._note_state(entry, state, st)
 
-        self.count_label.setText("%d 个房间" % len(self.rows))
-        summary = "录制中 %d / %d  ·  本次共写入 %s" % (recording, len(self.rows),
-                                                 _human(total))
-        self.summary.setText(summary)
+        self._refresh_counts()
+        summary = "录制中 %d 个" % recording
+        if summary != self.summary.text():
+            self.summary.setText(summary)
+            self.summary.setToolTip(summary)
         self.tray.set_active(recording > 0, summary)
         entry = self.manager.get(self.selected or "")
-        self.toggle_btn.setText("停止" if (entry and entry.active) else "开始")
+        active = bool(entry and entry.active)
+        self.toggle_btn.setText("停止" if active else "开始")
+        style = "stopBtn" if active else "primary"
+        if self.toggle_btn.objectName() != style:
+            self.toggle_btn.setObjectName(style)
+            self.toggle_btn.style().unpolish(self.toggle_btn)
+            self.toggle_btn.style().polish(self.toggle_btn)
         self.toggle_btn.setEnabled(entry is not None)
         self.remove_action.setEnabled(entry is not None)
         self.profile_action.setEnabled(entry is not None)
@@ -934,7 +1244,7 @@ class MainWindow(QMainWindow):
             title = (entry.info.title if entry.info else "") or ""
             self.tray.notify("开播了 · %s" % name,
                              (title[:40] + "，已开始录制") if title else "已开始录制")
-            self._log("【开播】%s 开始录制" % name)
+            self._log("【开播】%s 开始录制" % name, rid)
         elif before == RECORDING:
             elapsed, size = self._last_take.pop(rid, (0.0, 0))
             detail = "本场 %s，%s" % (clock(elapsed), _human(size))
@@ -942,70 +1252,36 @@ class MainWindow(QMainWindow):
                 self.tray.notify("录完了 · %s" % name, detail + "，正在封装弹幕字幕…")
             else:
                 self.tray.notify("收工 · %s" % name, detail + "，继续守候下一场")
-            self._log("【收工】%s %s" % (name, detail))
+            self._log("【收工】%s %s" % (name, detail), rid)
 
     def _refresh_counts(self) -> None:
-        self.count_label.setText("%d 个房间" % len(self.rows))
-
-    def _refresh_files(self, files) -> None:
-        """只在列表内容真的变了才重建，否则每 120ms 刷一次会闪。"""
-        lines = ["%s|%d" % (name, size) for name, size in files]
-        if lines == self._files_shown:
-            return
-        self._files_shown = lines
-        self.files_list.clear()
-        for (name, size) in files:
-            # 大小放前面：名字被省略号截掉无所谓，大小不能看不见
-            item = QListWidgetItem("%-9s  %s" % (_human(size), name))
-            item.setToolTip(name)
-            self.files_list.addItem(item)
-        if not files:
-            item = QListWidgetItem("还没有产出文件")
-            item.setForeground(QColor(theme.palette()["muted"]))
-            self.files_list.addItem(item)
+        count = len(self.rows)
+        active = self.manager.active_count
+        self.count_label.setText("%d 个" % count)
+        self.rooms_card.setVisible(bool(count))
+        self.start_all_btn.setEnabled(active < count)
+        self.stop_all_btn.setEnabled(active > 0)
 
     def _refresh_detail(self, entry) -> None:
+        self.details_btn.setEnabled(entry is not None)
         if entry is None:
-            self.tile_time.set_value("00:00:00")
-            self.tile_size.set_value("0 MB")
-            self.tile_chat.set_value("0")
-            self.tile_gift.set_value("0")
-            self.warn_bar.hide()
-            self._refresh_files([])
+            self.header.show_empty()
+            self.toggle_btn.setEnabled(False)
             return
         st = entry.status()
-        self._refresh_files(st.files)
         if st.info is not None and st.info is not entry.info:
             entry.info = st.info
-        if entry.info is not None:
-            self.header.show_room(entry.info, entry.state)
-        else:
-            set_pill(self.header.pill, entry.state)
-
-        self.tile_time.set_value(clock(st.elapsed))
-        self.tile_size.set_value(_human(st.total_bytes))
-        self.tile_chat.set_value(str(st.counts.get("chat", 0)
-                                     + st.counts.get("emoji", 0)))
-        self.tile_gift.set_value(str(st.counts.get("gift", 0)
-                                     + st.counts.get("social", 0)))
-
-        # 措辞由 recorder 给全 —— 「连不上」和「被验证码挡了」该说的话不一样，
-        # 界面这边统一套一句「过验证即可」会在前一种情况下乱开药方
-        if st.danmaku_note:
-            self.warn_bar.setText("⚠  " + st.danmaku_note)
-            self.warn_bar.show()
-        else:
-            self.warn_bar.hide()
+        info = entry.info
+        self.header.show_room(self._room_name(entry), info.title if info else "",
+                              entry.state, st.elapsed)
+        self.header.set_notice(entry.error or st.danmaku_note)
+        dialog = self.room_details
+        if dialog is not None and dialog.room_id == entry.web_rid:
+            dialog.update_recording(info, st)
 
     def _apply_view_filter(self) -> None:
         self.filter.set_kinds(VIEW_FILTERS[self.view_filter.currentIndex()])
-        self._update_feed_count()
         self.table.scrollToBottom()
-
-    def _update_feed_count(self) -> None:
-        shown, total = self.filter.rowCount(), self.model.rowCount()
-        self.feed_count.setText("%d 条" % total if shown == total
-                                else "%d / %d 条" % (shown, total))
 
     # -- 杂项 -------------------------------------------------------------
 
@@ -1053,32 +1329,48 @@ class MainWindow(QMainWindow):
             return
         paths.open_in_file_manager(path)
 
-    def _log(self, text: str) -> None:
-        self.log_view.appendPlainText(text)
+    def _log(self, text: str, room_id: str = "") -> None:
+        log.info("%s", text, extra={"room_id": room_id})
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        # 窗口变大了就该多解一点像素出来，变小了少解一点
-        self._sync_preview_target()
+        if hasattr(self, "header_layout"):
+            self._resize_workspace(event.size().width())
+            self._sync_preview_target()
 
     def closeEvent(self, event) -> None:
-        # 收进托盘继续录。真正的退出走托盘菜单里的「退出拾光」，那条路
-        # 会先把 _quitting 立起来，从这里直接落到下面的收尾逻辑。
-        if (not self._quitting and self.settings.minimize_to_tray
-                and self.tray.available):
-            event.ignore()
-            self.hide()
-            self.tray.explain_hidden_once()
-            return
+        active = self.manager.active_count
+        if not self._quitting:
+            action = self.settings.close_action
+            if self.settings.ask_on_close:
+                dialog = CloseDialog(self.tray.available, active, self)
+                choice = dialog.exec()
+                dialog.deleteLater()
+                if choice == CloseDialog.Rejected:
+                    event.ignore()
+                    return
+                action = "exit" if choice == CloseDialog.Accepted else "minimize"
+            if action == "minimize":
+                event.ignore()
+                self._stop_preview()
+                if self.tray.available:
+                    self.hide()
+                    self.tray.explain_hidden_once()
+                else:
+                    self.showMinimized()
+                return
 
-        if self.manager.active_count:
+        elif active:
             answer = QMessageBox.question(
                 self, APP_NAME,
                 "还有 %d 个房间在运行，确定退出吗？\n（会先让 ffmpeg 正常收尾）"
-                % self.manager.active_count)
+                % active)
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
+        QObject.disconnect(self._theme_connection)
+        self.tick.stop()
+        self.library_page.shutdown()
         self._stop_preview()
         self.settings.save()
         self.tray.hide()
@@ -1108,7 +1400,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     smoke_test = "--smoke-test-gui" in args
     args = [arg for arg in args if arg != "--smoke-test-gui"]
     app = QApplication(args)
+    app.setStyle("Fusion")
     app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
     app.setWindowIcon(app_icon())
 
     saved = AppSettings.load()
