@@ -48,8 +48,10 @@ def test_finished_task_refreshes_files_size_selection_and_playback(qapp, tmp_pat
 
     queue = PostProcessQueue(tmp_path / "queue.json", processor=processor, autostart=False)
     queue.enqueue_subtitles(prefix, jsonl, [source])
-    dialog = library.RecordingLibraryDialog(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog = library.RecordingLibraryPage(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog.resize(1000, 600)
     dialog.timer.setInterval(20)
+    dialog.show()
     played = []
     monkeypatch.setattr(library.QDesktopServices, "openUrl",
                         lambda url: played.append(Path(url.toLocalFile())))
@@ -68,8 +70,16 @@ def test_finished_task_refreshes_files_size_selection_and_playback(qapp, tmp_pat
         assert dialog._selected_session().total_bytes == output.stat().st_size + jsonl.stat().st_size
         dialog.play_btn.click()
         assert played == [output, output]
+        dialog.resize(630, 550)
+        qapp.processEvents()
+        assert dialog.library_table.isColumnHidden(5)
+        assert dialog.session_summary.isVisible() and "视频" in dialog.session_summary.text()
+        assert dialog._selected_session().prefix == prefix
+        dialog.resize(1000, 600)
+        qapp.processEvents()
+        assert not dialog.library_table.isColumnHidden(5) and not dialog.session_summary.isVisible()
     finally:
-        dialog.reject()
+        dialog.close()
         queue.shutdown()
 
 
@@ -98,7 +108,8 @@ def test_completion_during_scan_is_not_lost_and_close_stops_refresh(qapp, tmp_pa
     monkeypatch.setattr(library, "scan_library", slow_scan)
     queue = PostProcessQueue(tmp_path / "queue.json", processor=processor, autostart=False)
     queue.enqueue_subtitles(prefix, jsonl, [source])
-    dialog = library.RecordingLibraryDialog(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog = library.RecordingLibraryPage(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog.show()
     try:
         assert entered.wait(3)
         queue.start()
@@ -108,13 +119,13 @@ def test_completion_during_scan_is_not_lost_and_close_stops_refresh(qapp, tmp_pa
         _wait(qapp, lambda: bool(dialog.sessions)
               and next(iter(dialog.sessions.values())).videos == (output,))
         assert len(scans) == 2
-        dialog.reject()
+        dialog.close()
         assert not dialog.timer.isActive()
         dialog.refresh()
         assert len(scans) == 2
     finally:
         release.set()
-        dialog.reject()
+        dialog.close()
         queue.shutdown()
 
 
@@ -124,7 +135,8 @@ def test_missing_video_does_not_play_a_different_session(qapp, tmp_path, monkeyp
     source.write_bytes(b"source")
     (tmp_path / (prefix.name + "精彩.mp4")).write_bytes(b"different session")
     queue = PostProcessQueue(tmp_path / "queue.json", autostart=False)
-    dialog = library.RecordingLibraryDialog(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog = library.RecordingLibraryPage(AppSettings(out_dir=str(tmp_path)), queue)
+    dialog.show()
     played, warnings = [], []
     monkeypatch.setattr(library.QDesktopServices, "openUrl", lambda url: played.append(url))
     monkeypatch.setattr(library.QMessageBox, "information",
@@ -138,5 +150,5 @@ def test_missing_video_does_not_play_a_different_session(qapp, tmp_path, monkeyp
         assert played == []
         assert warnings == [True]
     finally:
-        dialog.reject()
+        dialog.close()
         queue.shutdown()

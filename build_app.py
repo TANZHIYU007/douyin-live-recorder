@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""把「拾光 Lumina」打成 macOS 的 .app。
+"""把「StreamRec」打成 macOS 的 .app。
 
     python3 build_app.py
 
@@ -16,7 +16,7 @@
 2. 因此用 --onedir 而不是 --onefile：.app 反正是目录，onefile 只会白白
    多一次每次启动的解压。
 
-产物：dist/拾光.app
+产物：dist/StreamRec.app
 """
 
 from __future__ import annotations
@@ -31,11 +31,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 BUILD = ROOT / "build"
-APP_NAME = "拾光"
-BUNDLE_ID = "com.lumina.shiguang"
+BUNDLE_ID = "com.tanzhiyu007.streamrec"
 
 sys.path.insert(0, str(ROOT))
-from build_exe import (OTHER_EXCLUDES, QT_EXCLUDES, find_chromium,  # noqa: E402
+from build_exe import (APP_NAME, OTHER_EXCLUDES, QT_EXCLUDES, find_chromium,  # noqa: E402
                        human, log)
 
 
@@ -43,8 +42,8 @@ def require_macos() -> None:
     if sys.platform != "darwin":
         raise SystemExit(
             "这个脚本只能在 macOS 上运行。PyInstaller 不支持交叉编译：\n"
-            "  * 在 Windows 上打包 → build_exe.py，得到 Lumina.exe\n"
-            "  * 在 Mac 上打包     → 本脚本，得到 拾光.app\n"
+            "  * 在 Windows 上打包 → build_exe.py，得到 StreamRec-Lite.exe 和 StreamRec-Full.exe\n"
+            "  * 在 Mac 上打包     → 本脚本，得到 StreamRec.app\n"
             "两边的源码是同一份，不用改任何东西。")
 
 
@@ -71,40 +70,24 @@ def find_ffprobe(ffmpeg: Path) -> Path:
 
 def make_icns() -> Path:
     """用 Qt 画出图标再交给 iconutil 转成 icns。"""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import (QColor, QFont, QGuiApplication, QLinearGradient,
-                               QPainter, QPixmap)
+    from PySide6.QtGui import QGuiApplication
+
+    from dylive.ui.icons import app_pixmap
 
     app = QGuiApplication.instance() or QGuiApplication([])   # noqa: F841
-    iconset = BUILD / "lumina.iconset"
+    iconset = BUILD / "streamrec.iconset"
     if iconset.exists():
         shutil.rmtree(iconset)
     iconset.mkdir(parents=True)
 
     # icns 要的是这一整套尺寸，少一个 iconutil 就不干
     for size in (16, 32, 64, 128, 256, 512, 1024):
-        pix = QPixmap(size, size)
-        pix.fill(Qt.transparent)
-        painter = QPainter(pix)
-        painter.setRenderHint(QPainter.Antialiasing)
-        grad = QLinearGradient(0, 0, size, size)
-        grad.setColorAt(0.0, QColor("#ff2d55"))
-        grad.setColorAt(1.0, QColor("#7c4dff"))
-        painter.setBrush(grad)
-        painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(0, 0, size, size, size * 0.22, size * 0.22)
-        font = QFont("PingFang SC", int(size * 0.46))
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(QColor("#ffffff"))
-        painter.drawText(pix.rect(), Qt.AlignCenter, "拾")
-        painter.end()
-
+        pix = app_pixmap(size)
         pix.save(str(iconset / ("icon_%dx%d.png" % (size, size))))
         if size <= 512:                     # @2x 是给 Retina 用的
             pix.save(str(iconset / ("icon_%dx%d@2x.png" % (size // 2, size // 2))))
 
-    icns = BUILD / "lumina.icns"
+    icns = BUILD / "streamrec.icns"
     subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns)],
                    check=True)
     log("图标：%s" % icns)
@@ -163,7 +146,7 @@ def patch_plist(app: Path) -> None:
         info = plistlib.load(fh)
     info.update({
         "CFBundleName": APP_NAME,
-        "CFBundleDisplayName": "拾光 · 抖音直播录制",
+        "CFBundleDisplayName": APP_NAME,
         "NSHighResolutionCapable": True,
         "LSMinimumSystemVersion": "11.0",
         # 录制要一直跑，别让系统把它当成闲置应用压下去
@@ -181,7 +164,7 @@ def sign(app: Path) -> None:
     Apple 芯片上，**没有任何签名的可执行文件根本跑不起来**（直接 Killed: 9）。
     ad-hoc 签名（-s -）足够让它在本机跑；要发给别人还得有开发者证书并做公证，
     否则对方要右键「打开」，或者执行：
-        xattr -dr com.apple.quarantine /Applications/拾光.app
+        xattr -dr com.apple.quarantine /Applications/StreamRec.app
     """
     log("ad-hoc 签名…")
     proc = subprocess.run(

@@ -145,10 +145,10 @@ def _runtime_lock(progress: Optional[Callable[[int, int, str], None]] = None):
             except (OSError, BlockingIOError) as exc:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
-                        "等待另一个拾光完成运行环境准备超时，请关闭其他拾光窗口后重试"
+                        "等待另一个 StreamRec 完成运行环境准备超时，请关闭其他 StreamRec 窗口后重试"
                     ) from exc
                 if progress is not None and not waiting_reported:
-                    progress(0, 1, "正在等待另一个拾光完成运行环境准备…")
+                    progress(0, 1, "正在等待另一个 StreamRec 完成运行环境准备…")
                     waiting_reported = True
                 time.sleep(0.2)
         yield
@@ -320,7 +320,7 @@ def default_output_dir() -> Path:
     """
     if not is_frozen():
         return Path("output").resolve()
-    return paths.videos_dir() / "拾光录制"
+    return paths.recordings_dir()
 
 
 def describe() -> str:

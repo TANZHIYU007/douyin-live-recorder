@@ -3,7 +3,7 @@
 打包版没有控制台，用户遇到「录不了」时没法看日志。跑一遍自检能一次性确认
 运行时、ffmpeg、浏览器、网络这四块哪块出了问题。
 
-    Lumina.exe --selftest
+    StreamRec-Full.exe --selftest
     python gui.py --selftest
 """
 
@@ -112,7 +112,7 @@ CHECKS = [
 def run(*, include_network: bool = True) -> Tuple[bool, str]:
     """跑全部检查，返回 (是否全过, 报告文本)。"""
     lines: List[str] = [
-        "拾光 Lumina 环境自检  %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+        "StreamRec 环境自检  %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
         "打包运行: %s" % runtime.is_frozen(),
         "可执行文件: %s" % sys.executable,
         "-" * 60,

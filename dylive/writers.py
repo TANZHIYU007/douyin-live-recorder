@@ -27,7 +27,7 @@ XML_HEADER = (
     "  <maxlimit>2147483647</maxlimit>\n"
     "  <state>0</state>\n"
     "  <real_name>0</real_name>\n"
-    "  <source>Lumina</source>\n"
+    "  <source>StreamRec</source>\n"
 )
 
 

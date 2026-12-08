@@ -125,10 +125,10 @@ def test_real_qt_replay_decodes_seeks_and_advances_segments(media, qapp, tmp_pat
         dialog.seek_event(3.5)
         wait(lambda: dialog.player.position() >= 1500 and any(frames))
         dialog.player.pause()
-        assert "第一段" in dialog.chat.text() and "第二段" not in dialog.chat.text()
+        assert "第一段" in dialog.chat.toPlainText() and "第二段" not in dialog.chat.toPlainText()
         dialog.seek_event(10.5)
         wait(lambda: dialog.segment_index == 1 and dialog.player.isSeekable()
-             and dialog.player.position() >= 500 and "第二段" in dialog.chat.text())
+             and dialog.player.position() >= 500 and "第二段" in dialog.chat.toPlainText())
         dialog.player.pause()
         dialog.seek_event(6.5)  # 空档不跳到错误画面，也不改变当前分片。
         assert dialog.segment_index == 1 and "没有对应画面" in dialog.status.text()

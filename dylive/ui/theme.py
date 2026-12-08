@@ -10,59 +10,63 @@ import tempfile
 from pathlib import Path
 
 LIGHT = {
-    "bg":        "#F4F5F7",     # 窗口底
-    "surface":   "#FFFFFF",     # 卡片
-    "surface2":  "#F1F3F6",     # 输入框、次级容器
-    "surface3":  "#E7EAEF",     # hover
-    "border":    "#E4E7EC",
-    "border_hi": "#CBD2DC",
-
-    "text":      "#1B1F27",
-    "dim":       "#59616F",
-    "muted":     "#8A93A2",
-
-    "accent":    "#FE2C55",     # 抖音红，两套主题共用
-    "accent_hi": "#FF4B6E",
-    "accent_dk": "#FBC8D2",     # 主按钮禁用态
-    "accent_ghost": "rgba(254, 44, 85, 0.10)",
+    "bg": "#F3F4F2",
+    "rail": "#FBFBFA",
+    "surface": "#FFFFFF",
+    "surface2": "#F6F6F4",
+    "surface3": "#EDEDEA",
+    "border": "#E4E4E0",
+    "border_hi": "#C6C6C0",
+    "text": "#191A1A",
+    "dim": "#515351",
+    "muted": "#676A67",
+    "accent": "#202120",
+    "accent_hi": "#383A37",
     "on_accent": "#FFFFFF",
-    "cyan":      "#0E9088",     # 在白底上要压暗才看得清
-    "green":     "#12945A",
-    "amber":     "#B4700B",
-    "row_alt":   "#FAFBFC",
-    "shadow":    "rgba(16, 24, 40, 0.06)",
+    "rec": "#AF2D36",
+    "rec_bg": "#FCECEE",
+    "rec_border": "#F0C5CA",
+    "cyan": "#1C746A",
+    "green": "#26714C",
+    "amber": "#87590D",
+    "row_alt": "#FAFAF9",
 }
 
 DARK = {
-    "bg":        "#0E1014",
-    "surface":   "#161920",
-    "surface2":  "#1D212A",
-    "surface3":  "#232833",
-    "border":    "#262B36",
-    "border_hi": "#343B4A",
-
-    "text":      "#E8EAF0",
-    "dim":       "#9AA3B5",
-    "muted":     "#667085",
-
-    "accent":    "#FE2C55",
-    "accent_hi": "#FF4B6E",
-    "accent_dk": "#4A2330",
-    "accent_ghost": "rgba(254, 44, 85, 0.16)",
-    "on_accent": "#FFFFFF",
-    "cyan":      "#25F4EE",
-    "green":     "#34D399",
-    "amber":     "#FBBF24",
-    "row_alt":   "#12151B",
-    "shadow":    "rgba(0, 0, 0, 0.35)",
+    "bg": "#171917",
+    "rail": "#1B1D1B",
+    "surface": "#202220",
+    "surface2": "#232523",
+    "surface3": "#2C2F2C",
+    "border": "#333632",
+    "border_hi": "#50534E",
+    "text": "#F1F2EE",
+    "dim": "#C0C2BB",
+    "muted": "#A6AAA2",
+    "accent": "#F1F2EE",
+    "accent_hi": "#FFFFFF",
+    "on_accent": "#191A19",
+    "rec": "#FF969D",
+    "rec_bg": "#3B2528",
+    "rec_border": "#5B3439",
+    "cyan": "#80CFBE",
+    "green": "#8AC5A4",
+    "amber": "#E9B95E",
+    "row_alt": "#222422",
 }
 
 PALETTES = {"light": LIGHT, "dark": DARK}
 DEFAULT_MODE = "light"
+THEME_MODES = {"light": "浅色模式", "dark": "深色模式", "system": "跟随系统"}
 
-FONT_STACK = ('"Microsoft YaHei UI", "Segoe UI", "PingFang SC", '
-              '"Noto Sans CJK SC", sans-serif')   # 三个系统各挑一个，缺了往后退
+FONT_STACK = ('"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", '
+              '"PingFang SC", "Noto Sans CJK SC", sans-serif')   # 三个系统各挑一个，缺了往后退
 MONO_STACK = '"Cascadia Mono", "Consolas", "JetBrains Mono", monospace'
+
+PANEL_RADIUS = 12
+CONTROL_RADIUS = 8
+HEADER_HEIGHT = 42
+TABLE_ROW_HEIGHT = 37
 
 KIND_LABELS = {
     "chat": "弹幕", "emoji": "表情", "gift": "礼物", "member": "进场",
@@ -74,10 +78,26 @@ KIND_LABELS = {
 _current = DEFAULT_MODE
 
 
+def system_mode() -> str:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+
+    app = QGuiApplication.instance()
+    if app is not None and app.styleHints().colorScheme() == Qt.ColorScheme.Dark:
+        return "dark"
+    return DEFAULT_MODE
+
+
+def _resolve_mode(mode: str) -> str:
+    if mode == "system":
+        return system_mode()
+    return mode if mode in PALETTES else DEFAULT_MODE
+
+
 def set_mode(mode: str) -> None:
     """记住当前主题，控件里那些没法用 QSS 表达的颜色要按它取。"""
     global _current
-    _current = mode if mode in PALETTES else DEFAULT_MODE
+    _current = _resolve_mode(mode)
 
 
 def current() -> str:
@@ -85,7 +105,7 @@ def current() -> str:
 
 
 def palette(mode: str = "") -> dict:
-    return PALETTES.get(mode or _current, LIGHT)
+    return PALETTES[_resolve_mode(mode) if mode else _current]
 
 
 def kind_colors(mode: str = "") -> dict:
@@ -93,7 +113,7 @@ def kind_colors(mode: str = "") -> dict:
     return {
         "chat":        p["text"],
         "emoji":       p["text"],
-        "gift":        p["accent"],
+        "gift":        p["rec"],
         "social":      p["cyan"],
         "member":      p["muted"],
         "like":        p["muted"],
@@ -108,7 +128,8 @@ def kind_colors(mode: str = "") -> dict:
 _QSS = """
 * {
     font-family: %(font)s;
-    font-size: 13px;
+    font-size: 14px;
+    letter-spacing: 0.28px;
 }
 /* 只给顶层容器上底色。给 QWidget 设 background 会让卡片里的每个 label
    都画一块窗口底色的方块，看起来到处是补丁。 */
@@ -118,70 +139,143 @@ QLabel { background: transparent; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
 #settingsHost { background: transparent; }
 QDialog { background: %(bg)s; }
+QDialog#closeDialog { background: transparent; }
+#dialogDescription { color: %(dim)s; }
 QToolTip {
     background: %(surface)s;
     color: %(text)s;
     border: 1px solid %(border_hi)s;
-    border-radius: 6px;
+    border-radius: %(control_radius)dpx;
     padding: 5px 8px;
 }
 
-/* ---------- 顶栏 ---------- */
-#topbar {
-    background: %(surface)s;
-    border-bottom: 1px solid %(border)s;
+/* ---------- 导航与工作区 ---------- */
+#sidebar {
+    background: %(rail)s;
+    border-right: 1px solid %(border)s;
 }
-#brandIcon { background: transparent; }
-#brandName { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+#settingsNav {
+    background: %(rail)s;
+    border: 1px solid %(border)s;
+    border-radius: %(panel_radius)dpx;
+}
+QToolButton#captionButton, QToolButton#captionClose {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: %(control_radius)dpx;
+    padding: 0;
+}
+QToolButton#captionButton:hover { background: %(surface3)s; }
+QToolButton#captionClose:hover { background: %(rec_bg)s; border-color: %(rec_border)s; }
+QToolButton#captionButton:focus, QToolButton#captionClose:focus { border-color: %(border_hi)s; }
+#brandName { font-size: 19px; font-weight: 650; letter-spacing: 0.05px; }
+#pageTitle { font-size: 28px; font-weight: 600; letter-spacing: 0.65px; }
+#dialogTitle { font-size: 22px; font-weight: 600; letter-spacing: 0.45px; }
+#dialogFooter {
+    background: %(surface)s;
+    border: 1px solid %(border)s;
+    border-radius: %(panel_radius)dpx;
+}
+QToolButton#navItem {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: %(control_radius)dpx;
+    color: %(dim)s;
+    padding: 0 8px;
+    font-weight: 500;
+}
+QToolButton#navItem:hover {
+    background: %(surface2)s;
+    color: %(text)s;
+}
+QToolButton#navItem:checked {
+    background: %(surface3)s;
+    color: %(text)s;
+}
+QToolButton#navItem:focus { border-color: %(border_hi)s; }
+QToolButton#navItem::menu-indicator {
+    image: url("%(chevron_down)s");
+    subcontrol-origin: padding;
+    subcontrol-position: right center;
+    right: 2px;
+    width: 14px;
+    height: 14px;
+}
+QToolButton#navItem[iconOnly="true"]::menu-indicator { image: none; }
+#emptyMonitorMark {
+    background: %(surface2)s; border: 1px solid %(border)s; border-radius: %(panel_radius)dpx;
+}
+#monitorEmpty { color: %(dim)s; font-size: 17px; font-weight: 500; }
+
+QPushButton#sectionLink {
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 8px 10px;
+    text-align: left;
+    font-weight: 400;
+}
+QPushButton#sectionLink:hover, QPushButton#sectionLink:focus {
+    background: %(surface3)s;
+    border-color: %(border)s;
+}
 
 /* ---------- 输入 ---------- */
 QLineEdit {
     background: %(surface2)s;
     border: 1px solid %(border)s;
-    border-radius: 10px;
+    border-radius: %(control_radius)dpx;
     padding: 9px 14px;
     selection-background-color: %(accent)s;
-    selection-color: #FFFFFF;
+    selection-color: %(on_accent)s;
 }
 QLineEdit:focus  { border: 1px solid %(accent)s; background: %(surface)s; }
 QLineEdit:disabled { color: %(muted)s; background: %(surface3)s; }
+QLineEdit#roomInput { background: %(surface)s; }
 
-QComboBox, QSpinBox {
+QComboBox, QAbstractSpinBox {
     background: %(surface2)s;
     border: 1px solid %(border)s;
-    border-radius: 9px;
-    padding: 7px 10px;
+    border-radius: %(control_radius)dpx;
+    padding: 8px 12px;
     min-height: 18px;
 }
-QComboBox:hover, QSpinBox:hover { border-color: %(border_hi)s; }
-QComboBox:focus, QSpinBox:focus { border-color: %(accent)s; }
-QComboBox:disabled, QSpinBox:disabled { color: %(muted)s; background: %(surface3)s; }
-QComboBox::drop-down { border: none; width: 20px; }
-QComboBox::down-arrow {
-    image: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid %(dim)s;
-    width: 0; height: 0; margin-right: 6px;
-}
-QComboBox QAbstractItemView {
+QComboBox:hover, QAbstractSpinBox:hover { border-color: %(border_hi)s; }
+QComboBox:focus, QComboBox:on, QAbstractSpinBox:focus { border-color: %(accent)s; }
+QComboBox:disabled, QAbstractSpinBox:disabled { color: %(muted)s; background: %(surface3)s; }
+QComboBox { padding-right: 28px; combobox-popup: 0; }
+QComboBox#chatFilter { font-size: 13px; padding: 5px 27px 5px 10px; }
+QComboBox::drop-down { subcontrol-origin: padding; border: none; width: 24px; }
+QComboBox::down-arrow { image: url("%(chevron_down)s"); width: 16px; height: 16px; }
+QMenu {
     background: %(surface)s;
-    border: 1px solid %(border_hi)s;
-    border-radius: 8px;
+    border: 1px solid %(border)s;
+    border-radius: %(panel_radius)dpx;
     padding: 4px;
-    outline: none;
-    selection-background-color: %(accent)s;
-    selection-color: #FFFFFF;
+    menu-scrollable: 1;
 }
-QSpinBox::up-button, QSpinBox::down-button { width: 0; border: none; }
+QAbstractSpinBox { padding-right: 25px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 23px;
+    border: none;
+    background: transparent;
+}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
+    background: %(surface3)s;
+}
+QAbstractSpinBox::up-button { border-top-right-radius: %(control_inner_radius)dpx; }
+QAbstractSpinBox::down-button { border-bottom-right-radius: %(control_inner_radius)dpx; }
+QAbstractSpinBox::up-arrow { image: url("%(chevron_up)s"); width: 15px; height: 15px; }
+QAbstractSpinBox::down-arrow { image: url("%(chevron_down)s"); width: 15px; height: 15px; }
 
 /* ---------- 按钮 ---------- */
 QPushButton {
     background: %(surface2)s;
     border: 1px solid %(border)s;
-    border-radius: 10px;
-    padding: 8px 16px;
-    font-weight: 600;
+    border-radius: %(control_radius)dpx;
+    min-height: 17px;
+    padding: 8px 14px;
+    font-weight: 500;
 }
 QPushButton:hover   { background: %(surface3)s; border-color: %(border_hi)s; }
 QPushButton:pressed { background: %(border)s; }
@@ -189,106 +283,117 @@ QPushButton:disabled { color: %(muted)s; background: %(surface3)s; }
 
 QPushButton#primary {
     background: %(accent)s;
-    border: none;
+    border: 1px solid %(accent)s;
     color: %(on_accent)s;
-    padding: 10px 24px;
-    font-size: 14px;
+    font-weight: 600;
 }
 QPushButton#primary:hover   { background: %(accent_hi)s; }
-QPushButton#primary:pressed { background: #E01F46; }
-QPushButton#primary:disabled { background: %(accent_dk)s; color: %(on_accent)s; }
+QPushButton#primary:pressed { background: %(accent_hi)s; }
+QPushButton#primary:disabled, QPushButton#stopBtn:disabled {
+    background: %(surface2)s; border-color: %(border)s; color: %(muted)s;
+}
+QPushButton:focus { border-color: %(dim)s; }
 
 QPushButton#stopBtn {
-    background: %(accent_ghost)s;
-    border: 1px solid %(accent)s;
-    color: %(accent)s;
-    padding: 10px 24px;
-    font-size: 14px;
+    background: %(surface)s;
+    border: 1px solid %(border_hi)s;
+    color: %(rec)s;
 }
-QPushButton#stopBtn:hover { background: rgba(254, 44, 85, 0.18); }
+QPushButton#stopBtn:hover { background: %(rec_bg)s; border-color: %(rec_border)s; }
 
 QPushButton#ghost {
     background: transparent;
     border: 1px solid %(border)s;
-    padding: 7px 12px;
-    font-weight: 500;
+    padding: 8px 13px;
 }
 QPushButton#ghost:hover { background: %(surface2)s; }
-QPushButton#iconBtn {
-    background: transparent;
-    border: 1px solid %(border)s;
-    border-radius: 9px;
-    padding: 6px 9px;
-    font-size: 14px;
+QPushButton#ghost:disabled { color: %(muted)s; background: %(surface2)s; border-color: %(border)s; }
+QPushButton::menu-indicator {
+    image: url("%(chevron_down)s");
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 13px;
+    height: 13px;
+    right: 4px;
 }
-QPushButton#iconBtn:hover { background: %(surface2)s; }
+QMenu::item { padding: 8px 22px 8px 12px; border-radius: %(control_radius)dpx; }
+QMenu::item:selected { background: %(surface3)s; color: %(text)s; }
+QMenu::item:disabled { color: %(muted)s; }
+QMenu::separator { height: 1px; margin: 4px; background: %(border)s; }
+QMenu#themeMenu::item { padding-left: 30px; }
+QMenu#themeMenu::indicator { width: 14px; height: 14px; left: 8px; }
+QMenu#themeMenu::indicator:checked { image: url("%(menu_check)s"); }
+QMenu#themeMenu::indicator:unchecked { image: none; }
 
 /* ---------- 卡片 ---------- */
 #card {
     background: %(surface)s;
     border: 1px solid %(border)s;
-    border-radius: 14px;
+    border-radius: %(panel_radius)dpx;
 }
 #cardTitle {
-    color: %(muted)s;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.2px;
+    color: %(text)s;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
 }
-#nickname   { font-size: 16px; font-weight: 700; }
-#roomTitle  { color: %(dim)s; font-size: 12px; }
-#hint       { color: %(muted)s; font-size: 11px; }
+#nickname   { font-size: 22px; font-weight: 600; }
+#roomTitle  { color: %(dim)s; font-size: 14px; }
+#hint       { color: %(muted)s; font-size: 13px; }
 #sep        { background: %(border)s; }
+#roomCount {
+    color: %(dim)s;
+    background: %(surface2)s;
+    border-radius: %(control_radius)dpx;
+    font-size: 12px;
+    padding: 4px 7px;
+}
+#roomSummary { color: %(dim)s; font-size: 13px; }
+#roomElapsed, #rowMeta {
+    color: %(muted)s;
+    font-family: %(mono)s;
+    font-size: 12px;
+    letter-spacing: 0;
+}
 
 #statTile {
     background: %(surface2)s;
-    border: 1px solid %(border)s;
-    border-radius: 12px;
+    border-radius: %(control_radius)dpx;
 }
-#statValue { font-size: 19px; font-weight: 700; }
-#statValueAccent { font-size: 19px; font-weight: 700; color: %(accent)s; }
-#statValueCyan   { font-size: 19px; font-weight: 700; color: %(cyan)s; }
+#statValue { font-size: 21px; font-weight: 600; }
 #fieldLabel { color: %(dim)s; }
-#rowName { font-size: 13px; font-weight: 700; }
-#rowMeta { color: %(muted)s; font-size: 11px; }
-#statLabel { color: %(muted)s; font-size: 11px; }
+#rowName { font-size: 14px; font-weight: 600; }
+#statLabel { color: %(muted)s; font-size: 12px; }
 
 #pillLive {
     background: rgba(18, 148, 90, 0.12);
     color: %(green)s;
-    border: 1px solid rgba(18, 148, 90, 0.30);
-    border-radius: 9px; padding: 2px 10px;
-    font-size: 11px; font-weight: 700;
+    border-radius: %(control_radius)dpx; padding: 2px 8px;
+    font-size: 12px; font-weight: 500;
 }
 #pillOff {
-    background: %(surface2)s;
+    background: %(surface3)s;
     color: %(muted)s;
-    border: 1px solid %(border)s;
-    border-radius: 9px; padding: 2px 10px;
-    font-size: 11px; font-weight: 700;
+    border-radius: %(control_radius)dpx; padding: 2px 8px;
+    font-size: 12px; font-weight: 500;
 }
 #pillRec {
-    background: %(accent_ghost)s;
-    color: %(accent)s;
-    border: 1px solid rgba(254, 44, 85, 0.35);
-    border-radius: 9px; padding: 2px 10px;
-    font-size: 11px; font-weight: 700;
+    background: %(rec_bg)s;
+    color: %(rec)s;
+    border-radius: %(control_radius)dpx; padding: 2px 8px;
+    font-size: 12px; font-weight: 500;
 }
 #pillWait {
     background: rgba(180, 112, 11, 0.12);
     color: %(amber)s;
-    border: 1px solid rgba(180, 112, 11, 0.28);
-    border-radius: 9px; padding: 2px 10px;
-    font-size: 11px; font-weight: 700;
+    border-radius: %(control_radius)dpx; padding: 2px 8px;
+    font-size: 12px; font-weight: 500;
 }
-/* 弹幕这一路出问题时的横幅。用琥珀色而不是红色：画面还在正常录，
-   这是「有一半没成」而不是「整个挂了」。 */
-#warnBar {
-    background: rgba(180, 112, 11, 0.10);
-    color: %(amber)s;
-    border: 1px solid rgba(180, 112, 11, 0.30);
-    border-radius: 8px; padding: 8px 12px;
-    font-size: 12px; font-weight: 600;
+#pillError {
+    background: %(rec_bg)s;
+    color: %(rec)s;
+    border-radius: %(control_radius)dpx; padding: 2px 8px;
+    font-size: 12px; font-weight: 500;
 }
 
 /* ---------- 房间列表 ---------- */
@@ -297,14 +402,24 @@ QListWidget {
     border: none;
     outline: none;
 }
-QListWidget::item {
-    background: %(surface)s;
-    border: 1px solid %(border)s;
-    border-radius: 12px;
-    margin: 0 0 8px 0;
+#roomList::item {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: %(control_radius)dpx;
+    margin: 0 0 4px 0;
 }
-QListWidget::item:hover    { border-color: %(border_hi)s; }
-QListWidget::item:selected { border: 1px solid %(accent)s; background: %(surface)s; }
+#roomList::item:hover {
+    background: %(surface2)s;
+}
+#roomList::item:selected {
+    background: %(surface3)s;
+    border: 1px solid %(border_hi)s;
+}
+#roomList QLabel#pillRec, #roomList QLabel#pillOff,
+#roomList QLabel#pillWait, #roomList QLabel#pillError {
+    background: transparent;
+    padding: 0;
+}
 
 /* 文件列表是紧凑的纯文本行，不要房间列表那种大卡片外框 */
 #filesList { background: transparent; }
@@ -313,8 +428,9 @@ QListWidget::item:selected { border: 1px solid %(accent)s; background: %(surface
     border: none;
     border-radius: 0;
     margin: 0;
-    padding: 3px 2px;
+    padding: 5px 3px;
     color: %(dim)s;
+    font-size: 13px;
 }
 #filesList::item:hover, #filesList::item:selected {
     background: transparent; border: none; color: %(text)s;
@@ -323,12 +439,12 @@ QListWidget::item:selected { border: 1px solid %(accent)s; background: %(surface
 #preview {
     background: #101215;
     border: 1px solid %(border)s;
-    border-radius: 12px;
+    border-radius: %(control_radius)dpx;
     color: %(muted)s;
 }
 
 /* ---------- 勾选 ---------- */
-QCheckBox { spacing: 8px; }
+QCheckBox { spacing: 9px; }
 QCheckBox::indicator {
     width: 16px; height: 16px;
     border-radius: 5px;
@@ -337,7 +453,7 @@ QCheckBox::indicator {
 }
 QCheckBox::indicator:hover   { border-color: %(dim)s; }
 QCheckBox::indicator:checked {
-    background: %(accent)s; border-color: %(accent)s; image: url(%(check)s);
+    background: %(accent)s; border-color: %(accent)s; image: url("%(check)s");
 }
 QCheckBox:disabled { color: %(muted)s; }
 
@@ -346,13 +462,13 @@ QTabWidget::pane { border: none; background: transparent; }
 QTabBar::tab {
     background: transparent;
     color: %(muted)s;
-    padding: 7px 16px;
-    margin-right: 4px;
-    border-radius: 9px;
-    font-weight: 600;
+    padding: 7px 13px;
+    margin: 0 4px 6px 0;
+    border-radius: %(control_radius)dpx;
+    font-weight: 500;
 }
 QTabBar::tab:hover    { color: %(dim)s; }
-QTabBar::tab:selected { background: %(surface2)s; color: %(text)s; }
+QTabBar::tab:selected { background: %(surface3)s; color: %(text)s; font-weight: 600; }
 
 /* ---------- 表格 ---------- */
 QTableView {
@@ -364,24 +480,54 @@ QTableView {
     alternate-background-color: %(row_alt)s;
     outline: none;
 }
-QTableView::item { padding: 4px 8px; border: none; }
+QTableView::item { padding: 6px 10px; border: none; }
 QHeaderView::section {
     background: %(surface)s;
     color: %(muted)s;
     border: none;
     border-bottom: 1px solid %(border)s;
-    padding: 8px;
-    font-size: 11px;
-    font-weight: 700;
+    padding: 9px 10px;
+    font-size: 13px;
+    font-weight: 500;
+}
+#liveChat {
+    border: 1px solid %(border)s;
+    border-radius: %(control_radius)dpx;
+}
+#liveChat QHeaderView::section {
+    background: %(surface2)s;
+    padding: 8px 9px;
 }
 
 QPlainTextEdit {
     background: %(surface)s;
     border: none;
-    color: %(dim)s;
+    color: %(text)s;
     font-family: %(mono)s;
-    font-size: 12px;
-    padding: 6px;
+    font-size: 13px;
+    padding: 8px;
+    letter-spacing: 0;
+}
+#logView {
+    background: %(surface2)s;
+    border: 1px solid %(border)s;
+    border-radius: %(control_radius)dpx;
+    padding: 12px;
+}
+
+#replayVideo { background: #161716; border-radius: %(control_radius)dpx; }
+#replayChat {
+    background: %(surface2)s;
+    border: 1px solid %(border)s;
+    border-radius: %(control_radius)dpx;
+    font-family: %(font)s;
+    font-size: 14px;
+    letter-spacing: 0.28px;
+}
+QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: %(border_hi)s; }
+QSlider::sub-page:horizontal { background: %(accent)s; border-radius: 2px; }
+QSlider::handle:horizontal {
+    background: %(accent)s; width: 12px; margin: -4px 0; border-radius: 6px;
 }
 
 QProgressBar {
@@ -405,37 +551,44 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 /* 分隔条只在这里定颜色。宽度必须用 setHandleWidth() 设 —— QSS 的 width
    对 QSplitter::handle 不生效，写在这里会误以为留了间距，实际是 0。 */
 QSplitter::handle { background: transparent; }
+QSplitter::handle:hover { background: %(border)s; }
 """
 
 
-def _checkmark_icon(mode: str) -> str:
-    """QSS 画不出对勾，现画一张 16px 的白色勾图给勾选框用。
-
-    必须在 QApplication 建好之后调用（QPixmap 需要 GUI 环境）。
-    """
+def _control_icons(mode: str) -> dict[str, str]:
+    """生成跟随主题的对勾和箭头，供 Qt 样式表使用。"""
     from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QPainter, QPen, QPixmap
+    from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 
-    path = Path(tempfile.gettempdir()) / ("lumina_check_%s.png" % mode)
-    pix = QPixmap(16, 16)
-    pix.fill(Qt.transparent)
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(Qt.white, 2.0)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    painter.setPen(pen)
-    painter.drawPolyline([QPointF(3.5, 8.2), QPointF(6.6, 11.3), QPointF(12.5, 4.8)])
-    painter.end()
-    pix.save(str(path))
-    return path.as_posix()
+    colors = palette(mode)
+    icons = {}
+    check = ((3.5, 8.2), (6.6, 11.3), (12.5, 4.8))
+    for name, color, points in (
+        ("check", colors["on_accent"], check),
+        ("menu_check", colors["text"], check),
+        ("chevron_down", colors["dim"], ((4.5, 6.5), (8, 10), (11.5, 6.5))),
+        ("chevron_up", colors["dim"], ((4.5, 9.5), (8, 6), (11.5, 9.5))),
+    ):
+        path = Path(tempfile.gettempdir()) / f"streamrec_{mode}_{name}.png"
+        pix = QPixmap(32, 32)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.scale(2, 2)
+        pen = QPen(QColor(color), 1.85)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+        painter.end()
+        icons[name] = path.as_posix() if pix.save(str(path)) else ""
+    return icons
 
 
 def stylesheet(mode: str = "") -> str:
-    mode = mode or _current
-    try:
-        check = _checkmark_icon(mode)
-    except Exception:               # noqa: BLE001 - 没图也就是少个勾，不该拦住启动
-        check = ""
-    values = dict(palette(mode), font=FONT_STACK, mono=MONO_STACK, check=check)
+    mode = _resolve_mode(mode) if mode else _current
+    icons = _control_icons(mode)
+    values = dict(palette(mode), font=FONT_STACK, mono=MONO_STACK,
+                  panel_radius=PANEL_RADIUS, control_radius=CONTROL_RADIUS,
+                  control_inner_radius=CONTROL_RADIUS - 1, **icons)
     return _QSS % values

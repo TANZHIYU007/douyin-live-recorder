@@ -125,10 +125,8 @@ def test_recorder_saves_timeline_even_without_subtitle_mux(tmp_path, monkeypatch
     videos = [session.prefix.with_suffix(".mp4"),
               session.prefix.with_name(session.prefix.name + "_part001.mp4"),
               session.prefix.with_name(session.prefix.name + "_r1.mp4")]
-    recorder = object.__new__(Recorder)
-    recorder.opts = Options(target="123", out_dir=tmp_path, embed_subtitle=False)
-    recorder.web_rid = "123"
-    recorder.ffmpeg = "fake"
+    recorder = Recorder(Options(target="123", out_dir=tmp_path,
+                                embed_subtitle=False, ffmpeg="fake"))
     recorder._start_time = 100
     recorder._runs = [SimpleNamespace(zero_at=lambda: 102, files=lambda: videos[:2]),
                       SimpleNamespace(zero_at=lambda: 115, files=lambda: videos[2:])]
@@ -178,7 +176,6 @@ def test_unreadable_legacy_part_does_not_misalign_following_parts(tmp_path, monk
 def test_dotted_title_video_danmaku_and_reconnect_keep_same_session(tmp_path, monkeypatch):
     from dylive import recorder as module
     from dylive.room import RoomInfo
-    from dylive.writers import WriterGroup
 
     class FakeVideo(module.video.VideoRecorder):
         def start(self):
@@ -193,14 +190,10 @@ def test_dotted_title_video_danmaku_and_reconnect_keep_same_session(tmp_path, mo
     info = RoomInfo("123", title="hello.world.mp4", nickname="主播", ok=True,
                     status=2, flv={"origin": "http://example.invalid/test"})
     monkeypatch.setattr(module.room, "fetch", lambda *_: info)
-    recorder = object.__new__(Recorder)
-    recorder.opts = Options(target="123", out_dir=tmp_path, retry_delay=0, show_console=False)
-    recorder.web_rid, recorder.ffmpeg, recorder.session = "123", "fake", None
-    recorder._stop, recorder._ended_by_anchor = threading.Event(), threading.Event()
+    hub = SimpleNamespace(attach=lambda *_: SimpleNamespace(start=lambda: None))
+    recorder = Recorder(Options(target="123", out_dir=tmp_path, retry_delay=0,
+                                show_console=False, ffmpeg="fake"), hub=hub)
     recorder._start_time = 100
-    recorder._writers = WriterGroup()
-    recorder.extra_writers = []
-    recorder.hub = SimpleNamespace(attach=lambda *_: SimpleNamespace(start=lambda: None))
     recorder._watch_ffmpeg = lambda _: recorder._stop.set() if len(recorder._runs) == 2 else None
     prefix = recorder._make_prefix(info)
     recorder._start_danmaku(info, prefix)

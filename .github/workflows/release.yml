@@ -83,7 +83,7 @@ jobs:
       - name: 生成 SHA-256 校验文件
         shell: pwsh
         run: |
-          Get-FileHash dist/Lumina-Full.exe, dist/Lumina-Lite.exe -Algorithm SHA256 |
+          Get-FileHash dist/StreamRec-Full.exe, dist/StreamRec-Lite.exe -Algorithm SHA256 |
             ForEach-Object { "{0}  {1}" -f $_.Hash, (Split-Path $_.Path -Leaf) } |
             Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
 
@@ -94,10 +94,10 @@ jobs:
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
           gh release create $env:GITHUB_REF_NAME `
-            dist/Lumina-Full.exe `
-            dist/Lumina-Lite.exe `
+            dist/StreamRec-Full.exe `
+            dist/StreamRec-Lite.exe `
             dist/SHA256SUMS.txt `
-            --title "拾光 Lumina $env:GITHUB_REF_NAME" `
+            --title "StreamRec $env:GITHUB_REF_NAME" `
             --verify-tag `
             --notes-file "docs/releases/$version.md" `
             --generate-notes

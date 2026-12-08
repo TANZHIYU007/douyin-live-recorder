@@ -1,7 +1,6 @@
 """录后处理队列的串行执行、持久化和失败重试。"""
 
 import json
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -145,12 +144,8 @@ def test_recorder_enqueues_automatic_subtitle_work(tmp_path):
             queued.append((args, kwargs))
             return SimpleNamespace(id="12345678abcdef")
 
-    recorder = object.__new__(Recorder)
-    recorder.opts = Options(target="123", embed_subtitle=True)
-    recorder.post_queue = FakeQueue()
-    recorder.ffmpeg = "unused"
-    recorder._status_lock = threading.Lock()
-    recorder._post = ""
+    recorder = Recorder(Options(target="123", embed_subtitle=True, ffmpeg="unused"),
+                        post_queue=FakeQueue())
     recorder._collect_parts = lambda: ([source], [1.25])
 
     recorder._embed_subtitles(prefix)

@@ -14,10 +14,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import APP_NAME
+
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 
-APP_DIR_NAME = "Lumina"
+APP_DIR_NAME = APP_NAME
+LEGACY_APP_DIR_NAME = "Lumina"
 
 # GUI 版没有控制台，Windows 上直接起子进程会闪一个黑框出来；其他系统没这问题
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
@@ -26,13 +29,13 @@ EXE_SUFFIX = ".exe" if WINDOWS else ""
 
 
 def set_app_identity() -> None:
-    """让 Windows 任务栏按拾光自己的身份和图标分组。"""
+    """让 Windows 任务栏按 StreamRec 的身份和图标分组。"""
     if not WINDOWS:
         return
     try:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
-            "TANZHIYU007.Lumina")
+            f"TANZHIYU007.{APP_NAME}")
     except (AttributeError, OSError):
         pass
 
@@ -40,12 +43,16 @@ def set_app_identity() -> None:
 def app_data_dir() -> Path:
     """配置、日志、解压出来的运行时都放这儿，各平台按各自的规矩来。"""
     if WINDOWS:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return Path(base) / APP_DIR_NAME
-    if MACOS:
-        return Path.home() / "Library" / "Application Support" / APP_DIR_NAME
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / APP_DIR_NAME
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    elif MACOS:
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+
+    current = base / APP_DIR_NAME
+    previous = base / LEGACY_APP_DIR_NAME
+    # 沿用旧版目录可以同时保留监测列表、处理队列以及浏览器会话。
+    return previous if not current.exists() and previous.is_dir() else current
 
 
 def videos_dir() -> Path:
@@ -56,6 +63,15 @@ def videos_dir() -> Path:
         if path.is_dir():
             return path
     return home
+
+
+def recordings_dir() -> Path:
+    return videos_dir() / f"{APP_DIR_NAME} 录制"
+
+
+def legacy_recordings_dir() -> Path:
+    """定位旧版默认目录，以便读取已有录像。"""
+    return videos_dir() / "拾光录制"
 
 
 def ui_font() -> str:

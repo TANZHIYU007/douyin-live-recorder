@@ -17,9 +17,11 @@ import logging
 from typing import Callable, Optional
 
 from PySide6.QtGui import QAction, QIcon
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QSystemTrayIcon
 
+from .. import APP_NAME, APP_TITLE
 from .icons import status_icon
+from .widgets import PopupMenu
 
 log = logging.getLogger("tray")
 
@@ -51,9 +53,9 @@ class Tray:
             return
 
         self._icon = QSystemTrayIcon(make_icon(False), parent)
-        self._icon.setToolTip("拾光 · 抖音直播录制")
+        self._icon.setToolTip(APP_TITLE)
 
-        menu = QMenu(parent)
+        menu = PopupMenu(parent)
         for text, slot in (("显示主窗口", on_show),
                            ("全部开始", on_start_all),
                            ("全部停止", on_stop_all)):
@@ -61,7 +63,7 @@ class Tray:
             action.triggered.connect(slot)
             menu.addAction(action)
         menu.addSeparator()
-        quit_action = QAction("退出拾光", parent)
+        quit_action = QAction(f"退出 {APP_NAME}", parent)
         quit_action.triggered.connect(on_quit)
         menu.addAction(quit_action)
 
@@ -82,7 +84,7 @@ class Tray:
         if active != self._active:
             self._active = active
             self._icon.setIcon(make_icon(active))
-        self._icon.setToolTip("拾光 · " + (summary or "待命中"))
+        self._icon.setToolTip(f"{APP_NAME} · {summary or '待命中'}")
 
     # -- 通知 -------------------------------------------------------------
 
@@ -96,9 +98,7 @@ class Tray:
         if self._icon is None or self._explained:
             return
         self._explained = True
-        self.notify("拾光还在后台运行",
-                    "窗口已收进托盘，录制没有中断。要真正退出请用托盘菜单里的"
-                    "「退出拾光」。")
+        self.notify(f"{APP_NAME} 正在后台运行", "窗口已收进托盘，录制继续进行。")
 
     def hide(self) -> None:
         if self._icon is not None:

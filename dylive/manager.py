@@ -143,7 +143,8 @@ class Room:
             recorder.run()
         except Exception as exc:                # noqa: BLE001 - 报给界面
             self.error = str(exc)
-            log.error("[%s] 录制线程异常：%s", self.web_rid, exc)
+            log.error("[%s] 录制线程异常：%s", self.web_rid, exc,
+                      extra={"room_id": self.web_rid})
         finally:
             self._starting = False
             rec = self._recorder

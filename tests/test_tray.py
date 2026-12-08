@@ -85,35 +85,39 @@ def test_收进托盘的说明只弹一次(qapp, monkeypatch):
 def test_托盘相关设置能存能读(conf):
     s = AppSettings()
     s.tray = False
-    s.minimize_to_tray = True
+    s.ask_on_close = False
+    s.close_action = "minimize"
     s.notify_live = False
     s.save()
 
     back = AppSettings.load()
     assert back.tray is False
-    assert back.minimize_to_tray is True
+    assert back.ask_on_close is False
+    assert back.close_action == "minimize"
     assert back.notify_live is False
 
 
-def test_默认开托盘但不改变关窗口的行为():
-    """默认值要保守：关窗口就是退出，这是大多数人预期的。"""
+def test_默认询问关闭方式且关闭询问后默认退出():
     s = AppSettings()
     assert s.tray is True
-    assert s.minimize_to_tray is False
+    assert s.ask_on_close is True
+    assert s.close_action == "exit"
     assert s.notify_live is True
 
 
-def test_关掉托盘时收进托盘和通知一起变灰(qapp, conf):
-    from dylive.ui.settings import SettingsDialog
+def test_关掉托盘时通知变灰但仍可设置默认最小化(qapp, conf):
+    from dylive.ui.settings import SettingsForm
 
     s = AppSettings()
     s.tray = False
-    dialog = SettingsDialog(s)
-    assert dialog.cb_minimize.isEnabled() is False
+    dialog = SettingsForm(s)
+    assert dialog.close_action.isEnabled() is False
     assert dialog.cb_notify.isEnabled() is False
 
+    dialog.cb_ask_on_close.setChecked(False)
+    assert dialog.close_action.isEnabled()
     dialog.cb_tray.setChecked(True)
-    assert dialog.cb_minimize.isEnabled() is True
+    assert dialog.cb_notify.isEnabled()
 
 
 # --------------------------------------------------------------------------
@@ -132,6 +136,7 @@ def test_主窗口能建起来并跑一轮刷新(qapp, conf, monkeypatch):
         assert window.rows == {}
     finally:
         window.manager.shutdown(timeout=5)
+        window._quitting = True
         window.close()
 
 
@@ -158,6 +163,7 @@ def window(qapp, conf):
     win = MainWindow()
     yield win
     win.manager.shutdown(timeout=5)
+    win._quitting = True
     win.close()
 
 

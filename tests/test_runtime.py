@@ -103,3 +103,17 @@ def test_轻量版优先使用系统_edge(tmp_path, monkeypatch):
 
     assert runtime.browser_channel() == "msedge"
     assert "轻量版" in runtime.describe()
+
+
+def test_改名后优先使用新建目录并兼容旧数据(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime.paths, "WINDOWS", True)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    current = tmp_path / "StreamRec"
+    legacy = tmp_path / "Lumina"
+    assert runtime.paths.app_data_dir() == current
+
+    legacy.mkdir()
+    assert runtime.paths.app_data_dir() == legacy
+
+    current.mkdir()
+    assert runtime.paths.app_data_dir() == current

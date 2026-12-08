@@ -14,9 +14,10 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QProgressBar,
                                QVBoxLayout)
 
-from .. import runtime
+from .. import APP_NAME, runtime
 from . import theme
 from .icons import app_pixmap
+from .widgets import ElidedLabel, SectionHeading
 
 
 class _Reporter(QObject):
@@ -29,7 +30,7 @@ class FirstRunDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("拾光")
+        self.setWindowTitle(APP_NAME)
         self.setModal(True)
         self.setFixedSize(460, 190)
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
@@ -53,16 +54,7 @@ class FirstRunDialog(QDialog):
         mark.setPixmap(app_pixmap(42))
         head.addWidget(mark)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(1)
-        title = QLabel("首次运行，正在准备运行环境")
-        title.setStyleSheet("font-size: 15px; font-weight: 700;")
-        sub = QLabel("解压内置的 Chromium 和 ffmpeg，只需要这一次")
-        sub.setObjectName("hint")
-        title_col.addWidget(title)
-        title_col.addWidget(sub)
-        head.addLayout(title_col)
-        head.addStretch(1)
+        head.addWidget(SectionHeading("首次运行，正在准备运行环境"), 1)
         outer.addLayout(head)
 
         self.bar = QProgressBar()
@@ -75,7 +67,7 @@ class FirstRunDialog(QDialog):
             % (theme.palette()["surface2"], theme.palette()["accent"]))
         outer.addWidget(self.bar)
 
-        self.status = QLabel("准备中…")
+        self.status = ElidedLabel("准备中…")
         self.status.setObjectName("hint")
         outer.addWidget(self.status)
         outer.addStretch(1)
@@ -105,7 +97,8 @@ class FirstRunDialog(QDialog):
     def _on_progress(self, value: int, name: str) -> None:
         self.bar.setValue(value)
         short = name.rsplit("/", 1)[-1]
-        self.status.setText("%.0f%%   %s" % (value / 10.0, short[:56]))
+        self.status.setText("%.0f%%   %s" % (value / 10.0, short))
+        self.status.setToolTip(name)
 
     def _on_done(self, error: str) -> None:
         self.error = error
