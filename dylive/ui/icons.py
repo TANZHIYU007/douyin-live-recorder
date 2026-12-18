@@ -72,6 +72,14 @@ def navigation_icon(name: str, color: str, *, trailing_space: int = 0) -> QIcon:
         if name == "add":
             _polyline(painter, ((5, 12), (19, 12)))
             _polyline(painter, ((12, 5), (12, 19)))
+        elif name == "undo":
+            _polyline(painter, ((9, 4), (4, 9), (9, 14)))
+            arrow = QPainterPath(QPointF(4, 9))
+            arrow.lineTo(14, 9)
+            arrow.cubicTo(18, 9, 20, 11, 20, 15)
+            arrow.cubicTo(20, 18, 18, 20, 14, 20)
+            arrow.lineTo(11, 20)
+            painter.drawPath(arrow)
         elif name == "monitor":
             painter.drawRoundedRect(QRectF(3, 4, 18, 12), 2.5, 2.5)
             _polyline(painter, ((7, 20), (17, 20)))

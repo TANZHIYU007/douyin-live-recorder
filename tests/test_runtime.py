@@ -7,6 +7,8 @@ import time
 import traceback
 import zipfile
 
+import pytest
+
 from dylive import runtime
 
 
@@ -54,6 +56,17 @@ def test_运行时文件损坏会自动重新解压(tmp_path, monkeypatch):
     runtime.extract()
     assert ffmpeg.read_bytes() == b"ffmpeg"
     assert runtime.is_ready()
+
+
+def test_便携版不会清空无标记的同名目录(tmp_path, monkeypatch):
+    app_dir = _fake_frozen_exe(tmp_path, monkeypatch)
+    monkeypatch.setattr(runtime.paths, "portable_root", lambda: app_dir)
+    saved = app_dir / "runtime" / "existing.txt"
+    saved.parent.mkdir(parents=True)
+    saved.write_text("keep", encoding="utf-8")
+    with pytest.raises(OSError, match="已被其他文件占用"):
+        runtime.extract()
+    assert saved.read_text(encoding="utf-8") == "keep"
 
 
 def test_两个进程式调用不会互相删除文件(tmp_path, monkeypatch):

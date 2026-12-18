@@ -8,25 +8,26 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import List
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QDialog,
+from PySide6.QtCore import QObject, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget,
+                               QMessageBox, QPushButton, QScrollArea, QSpinBox, QStyle,
+                               QStyleOptionFrame, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from .. import paths, runtime
+from .. import paths, runtime, storage
 from ..messages import DEFAULT_KINDS, KIND_BY_METHOD
 from ..profiles import RECORDING_FIELDS, clean_profiles, clean_recording
 from .theme import DEFAULT_MODE, KIND_LABELS, THEME_MODES
-from .widgets import Card, ComboBox, Field, HelpBadge, fit_dialog_size, separator
+from .updates import UpdateCard, UpdateController
+from .widgets import Card, ComboBox, ElidedLabel, Field, HelpBadge, fit_dialog_size, separator
 
 log = logging.getLogger("settings")
 
@@ -49,6 +50,7 @@ PREVIEW_WIDTHS = [("流畅 480", 480), ("标准 720", 720),
 PREVIEW_FPS = [("跟随直播源", 0), ("最高 30", 30), ("最高 20", 20),
                ("最高 10", 10), ("省电 5", 5)]
 CLOSE_ACTIONS = [("退出应用", "exit"), ("最小化", "minimize")]
+STORAGE_MODES = [("程序目录（便携）", storage.PORTABLE), ("用户目录", storage.USER)]
 
 
 def _nearest(options, value) -> int:
@@ -89,8 +91,13 @@ class AppSettings:
     close_action: str = "exit"
     notify_live: bool = True            # 开播/收工弹系统通知
     theme: str = DEFAULT_MODE
+    auto_check_updates: bool = True
+    last_update_check: int = 0
+    available_update: str = ""
+    skipped_update: str = ""
     rooms: List[str] = field(default_factory=list)
     room_profiles: dict[str, dict] = field(default_factory=dict)
+    storage_mode: str = field(default_factory=paths.selected_storage)
 
     def __post_init__(self) -> None:
         if not self.out_dir:
@@ -107,9 +114,12 @@ class AppSettings:
         roots = [Path(self.out_dir)]
         roots.extend(Path(p["out_dir"]) for p in clean_profiles(self.room_profiles).values()
                      if "out_dir" in p)
-        legacy = paths.legacy_recordings_dir()
-        if (runtime.is_frozen() or paths.recordings_dir() in roots) and legacy.is_dir():
-            roots.append(legacy)
+        if runtime.is_frozen() or paths.recordings_dir() in roots:
+            previous = [paths.legacy_recordings_dir(), paths.previous_recordings_dir()]
+            if paths.location and (paths.location.local / storage.MARKER).exists():
+                previous.extend((paths.user_recordings_dir(),
+                                 paths.location.local / storage.RECORDINGS))
+            roots.extend(p for p in previous if p.is_dir())
         return list(dict.fromkeys(p.resolve() for p in roots))
 
     # -- 落盘 -------------------------------------------------------------
@@ -127,7 +137,7 @@ class AppSettings:
         # dataclass 不会在运行时检查类型。旧版本、手改或损坏配置里若出现
         # segment_minutes="abc" 之类的值，Qt 控件 setValue 会直接抛异常。
         defaults = cls()
-        known = set(cls.__dataclass_fields__)              # 忽略旧版本残留的字段
+        known = set(cls.__dataclass_fields__) - {"storage_mode"}
         clean = {}
         for key, value in data.items():
             if key not in known:
@@ -156,64 +166,101 @@ class AppSettings:
             clean["close_action"] = "minimize" if data.get("minimize_to_tray") is True else "exit"
         legacy = paths.legacy_recordings_dir()
         for recording in (clean, *clean.get("room_profiles", {}).values()):
-            if recording.get("out_dir") and Path(recording["out_dir"]) == legacy:
-                recording["out_dir"] = str(paths.recordings_dir())
+            if recording.get("out_dir"):
+                try:
+                    folder = storage.absolute_path(recording["out_dir"], paths.portable_root())
+                except ValueError:
+                    folder = str(paths.recordings_dir())
+                recording["out_dir"] = str(paths.recordings_dir()) if Path(folder) == legacy else folder
         return cls(**clean)
 
+    def _payload(self, *, switching: bool = False) -> dict:
+        data = asdict(self)
+        data.pop("storage_mode")  # 选择属于这份程序，不写进可能被多份程序共用的用户配置。
+        root = paths.portable_root()
+        if switching and paths.location:
+            root = paths.location.local if self.storage_mode == storage.PORTABLE else None
+        for item in (data, *data["room_profiles"].values()):
+            value = item.get("out_dir")
+            if not value:
+                continue
+            if switching and Path(value) in (paths.recordings_dir(), paths.previous_recordings_dir()):
+                value = str(root / storage.RECORDINGS if root else paths.user_recordings_dir())
+            item["out_dir"] = storage.portable_path(value, root)
+        return data
+
     def save(self) -> bool:
-        path = config_path()
-        temp_path = None
+        previous = paths.selected_storage()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # 先在同目录写完整临时文件，再原子替换。断电或强退最多留下临时
-            # 文件，不会把原配置截成半段、连监测房间列表一起丢掉。
-            fd, name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
-                                        dir=str(path.parent))
-            temp_path = Path(name)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(asdict(self), fh, ensure_ascii=False, indent=2)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(temp_path, path)
-            temp_path = None
+            if paths.location:
+                paths.location.select(self.storage_mode)
+            storage.save_config(config_path(), self._payload())
             return True
         except OSError as exc:
             log.warning("保存配置失败：%s", exc)
-            return False
-        finally:
-            if temp_path is not None:
+            if paths.location and paths.location.selected != previous:
                 try:
-                    temp_path.unlink()
+                    paths.location.select(previous)
                 except OSError:
-                    pass
+                    log.warning("无法恢复原存储位置")
+            return False
+
+    def finish_storage_change(self) -> None:
+        if paths.location:
+            paths.location.finish(lambda: self._payload(switching=True))
+
+
+class _PathEdit(QLineEdit):
+    """未编辑时保留盘符和末级目录，编辑、复制时始终使用完整路径。"""
+
+    def paintEvent(self, event) -> None:
+        if self.hasFocus() or self.hasSelectedText():
+            return super().paintEvent(event)
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        style = self.style()
+        rect = style.subElementRect(QStyle.SE_LineEditContents, option, self).adjusted(2, 0, -2, 0)
+        metrics = self.fontMetrics()
+        if metrics.horizontalAdvance(self.text()) <= rect.width():
+            return super().paintEvent(event)
+        painter = QPainter(self)
+        style.drawPrimitive(QStyle.PE_PanelLineEdit, option, painter, self)
+        painter.setPen(option.palette.text().color())
+        painter.drawText(rect, self.alignment(), metrics.elidedText(self.text(), Qt.ElideMiddle, rect.width()))
 
 
 class SettingsForm(QWidget):
     """主窗口与主播方案共用的设置表单。"""
 
-    def __init__(self, settings: AppSettings, parent=None, *, recording_only=False, in_workspace=False):
+    edited = Signal(str)
+    path_pending = Signal()
+
+    def __init__(self, settings: AppSettings, parent=None, *, recording_only=False,
+                 updates: UpdateController | None = None):
         super().__init__(parent)
         self._settings = settings
-        self._recording_only = recording_only
+        self.updates = updates
         self._checks: dict[str, QCheckBox] = {}
 
         card = Card("" if recording_only else "录制")
-        self.out_edit = QLineEdit(settings.out_dir)
-        self.out_edit.setCursorPosition(0)
+        self.out_edit = _PathEdit(settings.out_dir)
         self.out_edit.setToolTip(settings.out_dir)
         self.out_edit.textChanged.connect(self.out_edit.setToolTip)
         browse = QPushButton("选择…")
         browse.setObjectName("ghost")
         browse.setMinimumWidth(64)
         browse.clicked.connect(self._pick_folder)
-        out_row = _row([(self.out_edit, 1), (browse, 0)])
-        card.body.addWidget(Field("输出目录", out_row, stretch=1))
+        location_card = None
+        if recording_only:
+            out_row = _row([(self.out_edit, 1), (browse, 0)])
+            card.body.addWidget(Field("输出目录", out_row, stretch=1))
+        else:
+            location_card = self._storage_card(settings, browse)
 
         self.quality = _combo(QUALITIES, settings.quality)
         self.quality.setToolTip("选定画质无法获取时会自动降级。")
-        self.container = ComboBox()
-        self.container.addItems(["mp4", "flv", "ts", "mkv"])
-        self.container.setCurrentText(settings.container)
+        self.container = _combo([(ext, ext) for ext in ("mp4", "flv", "ts", "mkv")],
+                                settings.container)
         card.body.addWidget(Field("画质 / 格式",
                                   _row([(self.quality, 1), (self.container, 1)]),
                                   stretch=1))
@@ -273,7 +320,7 @@ class SettingsForm(QWidget):
         self.sub_reserve = QSpinBox()
         self.sub_reserve.setRange(0, 80)
         self.sub_reserve.setSuffix(" %")
-        self.sub_reserve.setValue(int(settings.subtitle_reserve * 100))
+        self.sub_reserve.setValue(round(settings.subtitle_reserve * 100))
         sub_card.body.addWidget(Field("下方留白", self.sub_reserve))
 
         # 弹幕比画面早到。WebSocket 几乎是实时的，而 FLV/HLS 要过 CDN 的缓冲，
@@ -290,6 +337,11 @@ class SettingsForm(QWidget):
         self._sync_subtitle_enabled(settings.embed_subtitle)
         self.recording_cards = (card, kinds_card, sub_card)
         self.section_nav = None
+        self._combos = {"quality": self.quality, "container": self.container,
+                        "subtitle_style": self.sub_style}
+        self._numbers = {"segment_minutes": self.segment, "subtitle_size": self.sub_size,
+                         "subtitle_duration": self.sub_speed, "subtitle_reserve": self.sub_reserve,
+                         "subtitle_delay": self.sub_delay}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -305,26 +357,81 @@ class SettingsForm(QWidget):
                 panel.body.addWidget(_section_scroll(section))
                 self.recording_tabs.addTab(panel, title)
             outer.addWidget(self.recording_tabs, 1)
+            # 主播方案是独立的模态编辑，仍可取消本次编辑。
+            self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            self.buttons.button(QDialogButtonBox.Ok).setText("保存")
+            self.buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
+            self.buttons.button(QDialogButtonBox.Cancel).setText("取消")
+            footer = QFrame()
+            footer.setObjectName("dialogFooter")
+            foot_lay = QHBoxLayout(footer)
+            foot_lay.setContentsMargins(18, 12, 18, 12)
+            foot_lay.addStretch()
+            foot_lay.addWidget(self.buttons)
+            outer.addWidget(footer)
         else:
+            sections.insert(0, ("存储", location_card))
             sections.extend(self._global_sections(settings))
             outer.addLayout(self._global_layout(sections), 1)
+            self._combos.update(preview_width=self.pv_width, preview_fps=self.pv_fps,
+                                close_action=self.close_action, theme=self.theme_mode)
+            if paths.location:
+                self._combos["storage_mode"] = self.storage_mode
+            self._connect_edits()
 
-        # 内容滚动时，保存和取消仍然固定在底部。
-        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        self.buttons.button(QDialogButtonBox.Ok).setText("保存")
-        self.buttons.button(QDialogButtonBox.Ok).setObjectName("primary")
-        self.buttons.button(QDialogButtonBox.Cancel).setText("撤销修改" if in_workspace else "取消")
-        self.footer = QFrame()
-        self.footer.setObjectName("dialogFooter")
-        foot_lay = QHBoxLayout(self.footer)
-        foot_lay.setContentsMargins(18, 12, 18, 12)
-        self.status = QLabel()
-        self.status.setObjectName("hint")
-        foot_lay.addWidget(self.status, 1)
-        foot_lay.addWidget(self.buttons)
-        outer.addWidget(self.footer)
-        self._status_timer = QTimer(self, singleShot=True, interval=3000)
-        self._status_timer.timeout.connect(self.status.clear)
+    def _storage_card(self, settings: AppSettings, browse: QPushButton) -> Card:
+        card = Card("存储")
+        controls = []
+        if paths.location:
+            self.storage_mode = _combo(STORAGE_MODES, settings.storage_mode)
+            self.storage_mode.setMinimumWidth(166)
+            self.storage_mode.setToolTip("便携模式将配置、日志、队列和默认录像放在程序旁的 StreamRec_Data 中。"
+                                         "\n正常退出后切换。登录状态和处理队列按位置独立保留。")
+            self.storage_mode.currentIndexChanged.connect(self._show_storage_path)
+            controls.append((self.storage_mode, 0))
+        self.data_path = ElidedLabel(elide=Qt.ElideMiddle)
+        self.data_path.setObjectName("hint")
+        show = QPushButton("打开目录")
+        show.setObjectName("ghost")
+        show.clicked.connect(self._open_data)
+        controls.extend([(self.data_path, 1), (show, 0)])
+        card.body.addWidget(Field("数据位置", _row(controls), stretch=1))
+        self.default_folder = QPushButton("恢复默认")
+        self.default_folder.setObjectName("ghost")
+        self.default_folder.setToolTip("恢复当前存储位置的默认录像目录，不移动已有录像。")
+        self.default_folder.clicked.connect(lambda: self.out_edit.setText(str(runtime.default_output_dir())))
+        out_row = _row([(self.out_edit, 1), (browse, 0), (self.default_folder, 0)])
+        card.body.addWidget(Field("录像目录", out_row, stretch=1))
+        self.storage_note = QLabel()
+        self.storage_note.setObjectName("hint")
+        self.storage_note.setTextFormat(Qt.PlainText)
+        self.storage_note.setWordWrap(True)
+        card.body.addWidget(self.storage_note)
+        self._show_storage_path()
+        return card
+
+    def _show_storage_path(self) -> None:
+        loc = paths.location
+        mode = self.storage_mode.currentData() if loc else storage.USER
+        root = loc.root(mode) if loc else paths.app_data_dir()
+        self.data_path.setText(str(root))
+        self.data_path.setToolTip(str(root))
+        note = loc.warning if loc else ""
+        if loc and loc.active != mode:
+            action = ("使用目标目录已有的配置" if (root / "config.json").exists()
+                      else "复制当前房间和设置到新目录")
+            note = f"正常退出后切换，下次启动将{action}。已有录像保留在原处。"
+        self.storage_note.setText(note)
+        self.storage_note.setVisible(bool(note))
+
+    def _open_data(self) -> None:
+        root = Path(self.data_path.text())
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            paths.open_in_file_manager(root)
+        except OSError:
+            self.storage_note.setText("无法打开该目录，请检查目录权限。")
+            self.storage_note.show()
 
     def _global_sections(self, settings: AppSettings) -> list[tuple[str, Card]]:
         preview = Card("预览")
@@ -394,41 +501,69 @@ class SettingsForm(QWidget):
         self.environment_check.clicked.connect(self._check_environment)
         environment.body.addWidget(self.environment_status)
         environment.body.addWidget(self.environment_check, 0, Qt.AlignLeft)
+        self.cb_auto_update = self._checkbox("auto_check_updates", "自动检查更新")
+        self.updates = self.updates or UpdateController(settings, self)
+        self.update_card = UpdateCard(self.updates, self.cb_auto_update)
         return [("预览", preview), ("关闭窗口", closing), ("后台与浏览器", adv),
-                ("界面", appearance), ("运行环境", environment)]
+                ("界面", appearance), ("运行环境", environment), ("关于与更新", self.update_card)]
 
     def _global_layout(self, sections: list[tuple[str, Card]]) -> QHBoxLayout:
         content = QWidget()
         body = QVBoxLayout(content)
-        body.setContentsMargins(18, 18, 18, 18)
-        body.setSpacing(15)
+        body.setContentsMargins(0, 0, 10, 0)
+        body.setSpacing(16)
         scroll = _section_scroll(content)
+        self.section_scroll = scroll
+        self._previous_max = 0
+        scroll.verticalScrollBar().rangeChanged.connect(self._follow_update_card)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.section_nav = QFrame()
         self.section_nav.setObjectName("settingsNav")
-        self.section_nav.setFixedWidth(130)
+        self.section_nav.setFixedWidth(146)
         nav_layout = QVBoxLayout(self.section_nav)
-        nav_layout.setContentsMargins(12, 18, 12, 14)
-        nav_layout.setSpacing(7)
-        for label, section in sections:
+        nav_layout.setContentsMargins(10, 10, 10, 10)
+        nav_layout.setSpacing(4)
+        self.section_links = QButtonGroup(self.section_nav)
+        self.sections = [card for _, card in sections]
+        for i, (label, section) in enumerate(sections):
             body.addWidget(section)
             jump = QPushButton(label)
             jump.setObjectName("sectionLink")
-            jump.clicked.connect(
-                lambda _checked=False, target=section:
-                scroll.verticalScrollBar().setValue(target.y() - body.contentsMargins().top()))
+            jump.setCursor(Qt.PointingHandCursor)
+            jump.setCheckable(True)
+            self.section_links.addButton(jump, i)
             nav_layout.addWidget(jump)
-        nav_layout.addStretch(1)
+            if section is self.update_card:
+                self.update_link = jump
+        self.section_links.button(0).setChecked(True)
+        self.section_links.idClicked.connect(self._jump_to_section)
+        scroll.verticalScrollBar().valueChanged.connect(self._highlight_section)
         inner = QHBoxLayout()
         inner.setContentsMargins(0, 0, 0, 0)
-        inner.setSpacing(0)
-        inner.addWidget(self.section_nav)
+        inner.setSpacing(16)
+        inner.addWidget(self.section_nav, 0, Qt.AlignTop)
         inner.addWidget(scroll, 1)
         return inner
 
-    def show_status(self, message: str) -> None:
-        self.status.setText(message)
-        self._status_timer.start()
+    def _jump_to_section(self, index: int) -> None:
+        self.section_scroll.verticalScrollBar().setValue(self.sections[index].y())
+        # 末尾多个分区可能共用同一个滚动终点，此时以点击的分区为准。
+        self.section_links.button(index).setChecked(True)
+
+    def _highlight_section(self, top: int) -> None:
+        if top and top == self.section_scroll.verticalScrollBar().maximum():
+            index = len(self.sections) - 1
+        else:
+            index = max((i for i, card in enumerate(self.sections) if card.y() <= top + 16),
+                        default=0)
+        self.section_links.button(index).setChecked(True)
+
+    def _follow_update_card(self, _minimum: int, maximum: int) -> None:
+        # 只在用户已经滚动到底部时跟随卡片展开，不打断其他设置的编辑。
+        bar = self.section_scroll.verticalScrollBar()
+        if self._previous_max > 0 and bar.value() >= self._previous_max - 2:
+            bar.setValue(maximum)
+        self._previous_max = maximum
 
     def _checkbox(self, field: str, text: str) -> QCheckBox:
         box = QCheckBox(text)
@@ -438,9 +573,9 @@ class SettingsForm(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if self.section_nav is not None and hasattr(self, "footer"):
-            minimum_height = self.section_nav.sizeHint().height() + self.footer.sizeHint().height()
-            self.section_nav.setVisible(event.size().width() >= 590 and
+        if self.section_nav is not None:
+            minimum_height = self.section_nav.sizeHint().height()
+            self.section_nav.setVisible(event.size().width() >= 720 and
                                         event.size().height() >= minimum_height)
 
     def _sync_tray_enabled(self, on: bool) -> None:
@@ -487,26 +622,95 @@ class SettingsForm(QWidget):
             box = QMessageBox.information if ok else QMessageBox.warning
             box(self, "运行环境检查", report)
 
-    def apply_to(self, settings: AppSettings) -> None:
+    def _connect_edits(self) -> None:
         for name, box in self._checks.items():
-            setattr(settings, name, box.isChecked())
-        settings.out_dir = self.out_edit.text().strip() or settings.out_dir
-        settings.quality = self.quality.currentData()
-        settings.container = self.container.currentText()
-        settings.segment_minutes = self.segment.value()
-        settings.kinds = [k for k, b in self.kind_boxes.items() if b.isChecked()] \
-            or list(DEFAULT_KINDS)
-        settings.subtitle_style = self.sub_style.currentData()
-        settings.subtitle_size = self.sub_size.value()
-        settings.subtitle_duration = float(self.sub_speed.value())
-        settings.subtitle_reserve = self.sub_reserve.value() / 100.0
-        settings.subtitle_delay = self.sub_delay.value()
-        if self._recording_only:
+            box.toggled.connect(lambda _, key=name: self.edited.emit(key))
+        for box in self.kind_boxes.values():
+            box.toggled.connect(lambda _: self.edited.emit("kinds"))
+        for name, combo in self._combos.items():
+            combo.currentIndexChanged.connect(lambda _, key=name: self.edited.emit(key))
+        for name, spin in self._numbers.items():
+            spin.valueChanged.connect(lambda _, key=name: self.edited.emit(key))
+
+        self._path_timer = QTimer(self, singleShot=True, interval=450)
+        self._path_timer.timeout.connect(self._save_path)
+        self.out_edit.textChanged.connect(self._path_changed)
+        self.out_edit.editingFinished.connect(self.flush_path)
+
+    def _path_changed(self) -> None:
+        if self.signalsBlocked():
             return
-        settings.preview_width = self.pv_width.currentData()
-        settings.preview_fps = self.pv_fps.currentData()
-        settings.close_action = self.close_action.currentData()
-        settings.theme = self.theme_mode.currentData()
+        if self.out_edit.hasFocus():
+            self._path_timer.start()
+            self.path_pending.emit()
+        else:
+            self._save_path()
+
+    def _save_path(self) -> None:
+        self._path_timer.stop()
+        if self.out_edit.text().strip():
+            self.edited.emit("out_dir")
+
+    def flush_path(self) -> None:
+        """切页、关闭或更新前提交最后一次输入。清空目录时保留上次有效值。"""
+        if self._path_timer.isActive():
+            self._save_path()
+        if self.out_edit.text() != self._settings.out_dir:
+            self.sync({"out_dir"})
+            self.path_pending.emit()
+
+    def snapshot(self) -> dict:
+        """只记录表单可编辑的值，不包含监测列表、主播方案和更新记录。"""
+        fields = (*self._checks, *self._combos, *self._numbers, "out_dir")
+        return {**{name: getattr(self._settings, name) for name in fields},
+                "kinds": list(self._settings.kinds)}
+
+    def value(self, name: str):
+        if name in self._checks:
+            return self._checks[name].isChecked()
+        if name in self._combos:
+            return self._combos[name].currentData()
+        if name == "out_dir":
+            return self.out_edit.text().strip() or self._settings.out_dir
+        if name == "kinds":
+            selected = [k for k, box in self.kind_boxes.items() if box.isChecked()]
+            return selected or list(DEFAULT_KINDS)
+        if name == "subtitle_reserve":
+            return self.sub_reserve.value() / 100.0
+        if name == "subtitle_duration":
+            return float(self.sub_speed.value())
+        return self._numbers[name].value()
+
+    def sync(self, names) -> None:
+        """原位回填，保留滚动位置和更新进度。各控件的启用状态仍由自身信号联动。"""
+        with QSignalBlocker(self):
+            for name in names:
+                value = getattr(self._settings, name)
+                if name in self._checks:
+                    self._checks[name].setChecked(value)
+                elif name in self._combos:
+                    combo = self._combos[name]
+                    if name in ("preview_width", "preview_fps"):
+                        options = PREVIEW_WIDTHS if name == "preview_width" else PREVIEW_FPS
+                        combo.setCurrentIndex(_nearest(options, value))
+                    else:
+                        combo.setCurrentIndex(max(0, combo.findData(value)))
+                elif name == "out_dir":
+                    self._path_timer.stop()
+                    self.out_edit.setText(value)
+                elif name == "kinds":
+                    for kind, box in self.kind_boxes.items():
+                        box.setChecked(kind in value)
+                elif name == "subtitle_reserve":
+                    self.sub_reserve.setValue(round(value * 100))
+                elif name == "subtitle_duration":
+                    self.sub_speed.setValue(int(value))
+                else:
+                    self._numbers[name].setValue(value)
+
+    def apply_to(self, settings: AppSettings) -> None:
+        for name in self.snapshot():
+            setattr(settings, name, self.value(name))
 
 
 class RoomProfileDialog(QDialog):

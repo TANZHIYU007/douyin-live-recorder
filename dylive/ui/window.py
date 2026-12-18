@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QFrame, Q
 
 from .. import APP_NAME, APP_TITLE
 from .. import room as room_mod
-from .. import paths, runtime, subtitle, video
+from .. import paths, runtime, subtitle, update_install, video
 from ..manager import PROCESSING, RECORDING, RoomManager
 from ..processing import PostProcessQueue
 from ..recorder import Options
@@ -46,6 +46,7 @@ from .preview_feed import PreviewFeed
 from .room_details import RoomDetailsDialog
 from .settings import AppSettings, RoomProfileDialog, SettingsForm
 from .tray import Tray
+from .updates import UpdateController
 from .widgets import (Card, ComboBox, DanmakuModel, ElidedLabel, KindFilter, PopupMenu, PreviewView,
                       RoomHeader, RoomRow, SectionHeading, separator)
 
@@ -129,6 +130,7 @@ class MainWindow(WorkspaceWindow):
         self._ffmpeg = ""
         self.room_details: RoomDetailsDialog | None = None
         self.settings_form: SettingsForm | None = None
+        self._settings_entry: dict = {}
 
         # 上一次看到的状态，用来认出「开播了」和「收工了」这两个瞬间
         self._room_states: Dict[str, str] = {}
@@ -136,11 +138,16 @@ class MainWindow(WorkspaceWindow):
         # 而那时候 recorder 已经把状态清掉了
         self._last_take: Dict[str, tuple] = {}
         self._quitting = False
+        self._retiring = []
+        self.updates = UpdateController(self.settings, self, busy=self._update_busy)
 
         self._build()
         self._connect()
         self._apply_view_filter()
         self.tray = self._make_tray()
+        self.updates.changed.connect(self._show_update_badge)
+        self.updates.restart.connect(self._install_update)
+        self._show_update_badge()
 
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._on_tick)
@@ -169,12 +176,17 @@ class MainWindow(WorkspaceWindow):
 
     # -- 组装 -------------------------------------------------------------
 
+    def _login_dir(self) -> str:
+        return str(paths.app_data_dir() / "chrome-data") if self.settings.keep_login else ""
+
     def _make_manager(self) -> RoomManager:
-        login_dir = ""
-        if self.settings.keep_login:
-            login_dir = str(paths.app_data_dir() / "chrome-data")
         return RoomManager(self._make_options, headless=not self.settings.headful,
-                           user_data_dir=login_dir, post_queue=self.post_queue)
+                           user_data_dir=self._login_dir(), post_queue=self.post_queue)
+
+    def _sync_browser(self) -> None:
+        if not any(entry.active for entry in self._retiring):
+            self.manager.configure_browser(headless=not self.settings.headful,
+                                           user_data_dir=self._login_dir())
 
     def _make_options(self, web_rid: str) -> Options:
         s = self.settings.effective_for(web_rid)
@@ -228,7 +240,7 @@ class MainWindow(WorkspaceWindow):
             (self.monitor_page, monitor_toolbar, "直播监测"),
             (self.library_page, self.library_page.toolbar, "录像库"),
             (self.log_page, self.log_page.toolbar, "运行日志"),
-            (self.settings_page, QWidget(), "设置"),
+            (self.settings_page, self._build_settings_toolbar(), "设置"),
         )
         self.page_titles = [title for _page, _toolbar, title in pages]
         for page, toolbar, _title in pages:
@@ -291,6 +303,11 @@ class MainWindow(WorkspaceWindow):
         self.library_btn = self._nav_button("录像库")
         self.logs_btn = self._nav_button("运行日志")
         self.settings_btn = self._nav_button("设置")
+        self.update_dot = QFrame(self.settings_btn)
+        self.update_dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.update_dot.setObjectName("updateDot")
+        self.update_dot.setFixedSize(6, 6)
+        self.update_dot.hide()
         self.navigation = QButtonGroup(self)
         for button in (self.monitor_btn, self.library_btn, self.logs_btn, self.settings_btn):
             button.setCheckable(True)
@@ -352,6 +369,7 @@ class MainWindow(WorkspaceWindow):
             button.setIcon(navigation_icon(glyph, colors["text"], trailing_space=spacing))
             button.setIconSize(QSize(20 + spacing, 20))
         self.add_btn.setIcon(navigation_icon("add", colors["on_accent"]))
+        self.settings_undo.setIcon(navigation_icon("undo", colors["dim"]))
         self.empty_mark.setPixmap(navigation_icon("monitor", colors["dim"]).pixmap(24))
 
     def _resize_workspace(self, width: int) -> None:
@@ -359,6 +377,7 @@ class MainWindow(WorkspaceWindow):
         if compact != self._sidebar_compact:
             self._sidebar_compact = compact
             self.sidebar.setFixedWidth(64 if compact else 166)
+            self.update_dot.move(30 if compact else 122, 8 if compact else 18)
             margin = 16 if compact else 24
             top = 17 if compact else 22
             self.header_layout.setContentsMargins(margin, top, margin, 16)
@@ -379,7 +398,6 @@ class MainWindow(WorkspaceWindow):
     def _sync_page_header(self, index: int) -> None:
         self.page_title.setText(self.page_titles[index])
         self.page_headers.setCurrentIndex(index)
-        self.page_headers.setVisible(self.workspace.currentWidget() is not self.settings_page)
         self._position_page_tools(self.width())
 
     def _position_page_tools(self, width: int) -> None:
@@ -393,6 +411,27 @@ class MainWindow(WorkspaceWindow):
         else:
             self.header_layout.addWidget(self.page_headers, 0, 1)
         self.input.setMaximumWidth(520 if stacked else 356)
+
+    def _build_settings_toolbar(self) -> QWidget:
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.settings_status = ElidedLabel()
+        self.settings_status.setObjectName("hint")
+        self.settings_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._status_timer = QTimer(self, singleShot=True, interval=2200)
+        self._status_timer.timeout.connect(self.settings_status.clear)
+        self.settings_undo = QPushButton("撤销修改")
+        self.settings_undo.setObjectName("ghost")
+        self.settings_undo.setIconSize(QSize(17, 17))
+        self.settings_undo.setCursor(Qt.PointingHandCursor)
+        self.settings_undo.setToolTip("恢复到本次进入设置时的选项")
+        self.settings_undo.setEnabled(False)
+        self.settings_undo.clicked.connect(self._undo_settings)
+        row.addWidget(self.settings_status, 1)
+        row.addWidget(self.settings_undo)
+        return bar
 
     def _build_toolbar(self) -> QWidget:
         bar = QWidget()
@@ -781,6 +820,8 @@ class MainWindow(WorkspaceWindow):
         QMessageBox.warning(self, APP_NAME, "解析直播间失败：\n%s" % message)
 
     def _add_room(self, rid: str, info=None, start: bool = False) -> None:
+        if start:
+            self._sync_browser()
         entry = self.manager.add(rid)
         if info is not None:
             entry.info = info
@@ -852,6 +893,8 @@ class MainWindow(WorkspaceWindow):
             if answer != QMessageBox.Yes:
                 return
         self.manager.remove(rid)
+        if entry is not None and entry.active:
+            self._retiring.append(entry)
         item = self.items.pop(rid, None)
         if item is not None:
             self.room_list.takeItem(self.room_list.row(item))
@@ -911,10 +954,12 @@ class MainWindow(WorkspaceWindow):
             entry.stop()
             self._log("正在停止 %s…" % entry.display_name(), entry.web_rid)
         else:
+            self._sync_browser()
             entry.start()
             self._log("开始监测 %s" % entry.display_name(), entry.web_rid)
 
     def _start_all(self) -> None:
+        self._sync_browser()
         started = self.manager.start_all()
         self._log("已启动 %d 个房间的监测。" % started if started else "所有房间都已在运行。")
 
@@ -952,48 +997,91 @@ class MainWindow(WorkspaceWindow):
                       entry.web_rid)
 
     def _open_settings(self) -> None:
-        if self.settings_form is None:
-            self._reset_settings()
-        self._show_workspace(self.settings_page, self.settings_btn)
-
-    def _reset_settings(self) -> None:
-        old = self.settings_form
-        if old is not None:
-            self.settings_layout.removeWidget(old)
-            old.hide()
-            old.deleteLater()
-        form = SettingsForm(self.settings, in_workspace=True)
-        self.settings_form = form
-        form.buttons.accepted.connect(self._save_settings)
-        form.buttons.rejected.connect(self._reset_settings)
-        self.settings_layout.addWidget(form)
-        if old is not None:
-            form.show_status("已恢复保存的设置")
-
-    def _save_settings(self) -> None:
-        form = self.settings_form
-        saved_settings = vars(self.settings).copy()
-        before = (self.settings.headful, self.settings.keep_login)
-        before_pv = (self.settings.preview_width, self.settings.preview_fps)
-        before_danmaku = self.settings.danmaku_preview
-        before_verbose = self.settings.verbose_log
-        before_tray = self.settings.tray
-        before_theme = self.settings.theme
-        form.apply_to(self.settings)
-        if self.settings.save() is False:
-            vars(self.settings).update(saved_settings)
-            form.show_status("保存失败，请检查配置目录权限")
+        if self.workspace.currentWidget() is self.settings_page:
             return
-        form.out_edit.setText(self.settings.out_dir)
-        for kind, box in form.kind_boxes.items():
-            box.setChecked(kind in self.settings.kinds)
-        form.show_status("设置已保存")
-        self._log("设置已保存。")
+        if self.settings_form is None:
+            form = SettingsForm(self.settings, updates=self.updates)
+            self.settings_form = form
+            form.edited.connect(self._setting_edited)
+            form.path_pending.connect(self._refresh_undo)
+            self.settings_layout.addWidget(form)
+        self._settings_entry = self.settings_form.snapshot()
+        self.settings_undo.setEnabled(False)
+        self.settings_status.clear()
+        self._show_workspace(self.settings_page, self.settings_btn)
+        if self.updates.available:
+            QTimer.singleShot(0, self.settings_form.update_link.click)
 
-        if before_theme != self.settings.theme:
+    def _show_update_badge(self) -> None:
+        available = self.updates.available
+        self.update_dot.setVisible(available)
+        self.settings_btn.setToolTip("设置 · 有可用更新" if available else "设置")
+
+    def _update_busy(self) -> bool:
+        # 房间从列表移除后，线程仍可能在收尾或提交字幕任务。
+        return bool(self.manager.active_count or self._retiring or not self.add_btn.isEnabled()
+                    or not self.post_queue.wait_until_idle(timeout=0)
+                    or QApplication.activeModalWidget() or QApplication.activePopupWidget())
+
+    def _install_update(self) -> None:
+        if self._update_busy():
+            return
+        if self.settings_form:
+            self.settings_form.flush_path()
+        if self.settings.save() is False:
+            self.updates.message = "设置保存失败，已暂停更新"
+            return
+        if self.updates.handoff():
+            self._quitting = True
+            self.close()
+
+    def _refresh_undo(self) -> None:
+        form = self.settings_form
+        self.settings_undo.setEnabled(form.snapshot() != self._settings_entry
+                                      or form.out_edit.text() != self.settings.out_dir)
+
+    def _setting_edited(self, name: str) -> None:
+        self._commit_settings({name: self.settings_form.value(name)})
+
+    def _undo_settings(self) -> None:
+        self._commit_settings(self._settings_entry, undo=True)
+
+    def _commit_settings(self, values: dict, *, undo: bool = False) -> None:
+        """控件只提交自己的字段。撤销一次写入全部改动，并复用相同的运行时联动。"""
+        before = replace(self.settings)
+        changed = {k: v for k, v in values.items() if getattr(before, k) != v}
+        vars(self.settings).update(changed)
+        ok = not changed or self.settings.save() is not False
+        if not ok:
+            vars(self.settings).update({k: getattr(before, k) for k in changed})
+            self.theme_actions[before.theme].setChecked(True)
+            self._log("设置保存失败，保留原设置。")
+        elif changed:
+            self._apply_settings(before)
+
+        form = self.settings_form
+        if form is not None:
+            if undo or not ok:
+                form.sync(values)
+            else:
+                # 事件全不选时回落到默认值，主题还可能从左侧菜单更改。
+                form.sync(values.keys() & {"kinds", "theme"})
+            self._refresh_undo()
+        if self.workspace.currentWidget() is self.settings_page and (changed or undo):
+            if ok:
+                self.settings_status.setText("已撤销本次修改" if undo else "已自动保存")
+            else:
+                self.settings_status.setText("保存失败，已保留原设置")
+            self._status_timer.start(2200 if ok else 6000)
+
+    def _apply_settings(self, before: AppSettings) -> None:
+        if self.settings.auto_check_updates != before.auto_check_updates:
+            self.updates.schedule()
+
+        if before.theme != self.settings.theme:
             self._apply_theme(self.settings.theme)
 
-        if before_tray != self.settings.tray:
+        if before.tray != self.settings.tray:
             self.tray.hide()
             self.tray = self._make_tray()
             app = QApplication.instance()
@@ -1001,32 +1089,34 @@ class MainWindow(WorkspaceWindow):
                 app.setQuitOnLastWindowClosed(not self.tray.available)
             self._log("托盘图标已%s。" % ("打开" if self.settings.tray else "关闭"))
 
-        if before_verbose != self.settings.verbose_log:
+        if before.verbose_log != self.settings.verbose_log:
             # 只是换个处理器的级别，立刻生效，不用重启
             add_rotating_file_log(self.settings.verbose_log)
             self._log("详细日志已%s。" % ("打开" if self.settings.verbose_log else "关闭"))
 
-        if before != (self.settings.headful, self.settings.keep_login):
-            if self.manager.active_count:
+        if (before.headful, before.keep_login) != (self.settings.headful, self.settings.keep_login):
+            if self.manager.active_count or self._retiring:
                 self._log("浏览器选项已改，停止并重新开始后生效。")
             else:
-                self.manager.hub.stop()
-                self.manager = self._make_manager()
-                for rid in list(self.rows):
-                    self.manager.add(rid)
+                self._sync_browser()
                 self._log("浏览器选项已生效。")
-        self._arrange_details(self.details_panel.width())
-        if before_danmaku != self.settings.danmaku_preview:
+        if (before.preview != self.settings.preview
+                or before.danmaku_preview != self.settings.danmaku_preview):
+            self._arrange_details(self.details_panel.width())
+        if before.danmaku_preview != self.settings.danmaku_preview:
             self._load_danmaku_history()
-        if not self.settings.preview:
+        if before.preview and not self.settings.preview:
             self._stop_preview()
             self.preview_view.clear_frame("暂无直播画面")
-        elif before_pv != (self.settings.preview_width, self.settings.preview_fps):
+        elif (before.preview_width, before.preview_fps) != (self.settings.preview_width,
+                                                           self.settings.preview_fps):
             # 宽度和帧率是 ffmpeg 的启动参数，只能重开一路才生效
             self._stop_preview()
             self.preview_view.clear_frame("正在按新设置重连…")
 
     def _show_workspace(self, page: QWidget, button: QToolButton) -> None:
+        if self.workspace.currentWidget() is self.settings_page and page is not self.settings_page:
+            self.settings_form.flush_path()
         if page is not self.monitor_page:
             self._stop_preview()
         button.setChecked(True)
@@ -1042,19 +1132,7 @@ class MainWindow(WorkspaceWindow):
         self._show_workspace(self.log_page, self.logs_btn)
 
     def _choose_theme(self, action: QAction) -> None:
-        previous = self.settings.theme
-        mode = action.data()
-        if mode != previous:
-            self.settings.theme = mode
-            if self.settings.save() is False:
-                self.settings.theme = previous
-                self.theme_actions[previous].setChecked(True)
-                self._log("主题设置保存失败。")
-                return
-            self._apply_theme(mode)
-        if self.settings_form is not None:
-            picker = self.settings_form.theme_mode
-            picker.setCurrentIndex(picker.findData(mode))
+        self._commit_settings({"theme": action.data()})
 
     def _system_theme_changed(self) -> None:
         if self.settings.theme == "system":
@@ -1162,6 +1240,8 @@ class MainWindow(WorkspaceWindow):
     # -- 定时刷新 ---------------------------------------------------------
 
     def _on_tick(self) -> None:
+        if self._retiring:
+            self._retiring = [entry for entry in self._retiring if entry.active]
         self.log_page.append_lines(self.log_handler.drain())
 
         # 所有房间的弹幕都要收，不然切回去就断档了
@@ -1339,6 +1419,8 @@ class MainWindow(WorkspaceWindow):
             self._sync_preview_target()
 
     def closeEvent(self, event) -> None:
+        if self.settings_form:
+            self.settings_form.flush_path()
         active = self.manager.active_count
         if not self._quitting:
             action = self.settings.close_action
@@ -1368,6 +1450,7 @@ class MainWindow(WorkspaceWindow):
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
+        self.updates.shutdown()
         QObject.disconnect(self._theme_connection)
         self.tick.stop()
         self.library_page.shutdown()
@@ -1378,6 +1461,12 @@ class MainWindow(WorkspaceWindow):
         # 处理队列已持久化。正在处理的任务最多等两秒；来不及结束就由下次
         # 启动自动恢复，不能为了一个长视频让窗口看起来怎么都关不掉。
         self.post_queue.shutdown(timeout=2)
+        if paths.location and paths.location.active != paths.location.selected:
+            try:
+                self.settings.finish_storage_change()
+            except OSError:
+                log.exception("切换存储位置失败")
+                QMessageBox.warning(self, APP_NAME, "无法切换存储位置，原配置已保留。请检查目标目录权限。")
         logging.getLogger().removeHandler(self.log_handler)
         event.accept()
         # 托盘模式下 quitOnLastWindowClosed 是关掉的（见 main()），
@@ -1424,6 +1513,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     # 退出统一由 closeEvent 末尾显式发起
     app.setQuitOnLastWindowClosed(not window.tray.available)
     window.show()
+    if not smoke_test:
+        folder, failed = update_install.acknowledge_start()
+        if folder:
+            QTimer.singleShot(5000, lambda: update_install.cleanup(folder))
+            if failed:
+                window.updates.message = "更新未完成，已恢复原版本"
+                window._log(window.updates.message)
+        window.updates.schedule()
     if smoke_test:
         # 不是只 import：真正发送鼠标/键盘事件操作主窗口和设置对话框。
         from .smoke import schedule

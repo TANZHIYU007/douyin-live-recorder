@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import paths, subtitle, video
+from . import paths, storage, subtitle, video
 
 log = logging.getLogger("processing")
 
@@ -63,6 +63,19 @@ class ProcessingTask:
 
 def queue_path() -> Path:
     return paths.app_data_dir() / "processing-queue.json"
+
+
+def _map_paths(item: dict, convert: Callable[[str, Path | None], str]) -> dict:
+    """队列在内存中使用绝对路径，便携模式落盘时转换所有分片和处理结果。"""
+    root = paths.portable_root()
+    if root is not None:
+        for key in ("session_prefix", "jsonl"):
+            if key in item:
+                item[key] = convert(item[key], root)
+        for key in ("videos", "results", "processed_videos"):
+            if key in item:
+                item[key] = [convert(p, root) for p in item[key]]
+    return item
 
 
 class PostProcessQueue:
@@ -283,7 +296,7 @@ class PostProcessQueue:
             if not isinstance(item, dict):
                 continue
             try:
-                task = ProcessingTask.from_dict(item)
+                task = ProcessingTask.from_dict(_map_paths(item, storage.absolute_path))
             except (TypeError, ValueError):
                 continue
             if task.status == RUNNING:
@@ -304,7 +317,8 @@ class PostProcessQueue:
         temp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            temp.write_text(json.dumps([asdict(task) for task in self._tasks],
+            items = [_map_paths(asdict(t), storage.portable_path) for t in self._tasks]
+            temp.write_text(json.dumps(items,
                                        ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(temp, self.state_path)
         except OSError as exc:

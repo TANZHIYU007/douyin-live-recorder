@@ -138,6 +138,7 @@ QMainWindow, #root { background: %(bg)s; }
 QLabel { background: transparent; }
 QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
 #settingsHost { background: transparent; }
+#updateDot { background: %(accent)s; border-radius: 3px; }
 QDialog { background: %(bg)s; }
 QDialog#closeDialog { background: transparent; }
 #dialogDescription { color: %(dim)s; }
@@ -155,7 +156,7 @@ QToolTip {
     border-right: 1px solid %(border)s;
 }
 #settingsNav {
-    background: %(rail)s;
+    background: %(surface)s;
     border: 1px solid %(border)s;
     border-radius: %(panel_radius)dpx;
 }
@@ -210,14 +211,21 @@ QToolButton#navItem[iconOnly="true"]::menu-indicator { image: none; }
 QPushButton#sectionLink {
     background: transparent;
     border: 1px solid transparent;
-    padding: 8px 10px;
+    color: %(dim)s;
+    padding: 9px 12px;
     text-align: left;
     font-weight: 400;
 }
-QPushButton#sectionLink:hover, QPushButton#sectionLink:focus {
-    background: %(surface3)s;
-    border-color: %(border)s;
+QPushButton#sectionLink:hover {
+    color: %(text)s;
+    background: %(surface2)s;
 }
+QPushButton#sectionLink:checked {
+    color: %(text)s;
+    background: %(surface3)s;
+    font-weight: 600;
+}
+QPushButton#sectionLink:focus { border-color: %(border_hi)s; }
 
 /* ---------- 输入 ---------- */
 QLineEdit {

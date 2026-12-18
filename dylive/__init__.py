@@ -2,4 +2,4 @@
 
 APP_NAME = "StreamRec"
 APP_TITLE = f"{APP_NAME} · 抖音直播录制"
-__version__ = "1.4.0"
+__version__ = "1.5.0"
