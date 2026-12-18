@@ -4,7 +4,7 @@ PyInstaller 单文件模式每次启动都会把打包内容解压到临时目�
 文件、四百多 MB，走这条路冷启动要几十秒，而且每次都往磁盘写一遍。
 
 所以 ffmpeg、ffprobe 和 Chromium 不进 PyInstaller 的归档，而是打成一个 zip **追加在 exe
-尾部**：首次运行解压到用户目录，之后每次启动只要确认标记文件还在就直接复用。
+尾部**：首次运行解压到数据目录，之后每次启动只要确认标记文件还在就直接复用。
 exe 依然是单个文件，冷启动只需要解压 Python 和 Qt 那部分。
 
 尾部结构：
@@ -232,6 +232,10 @@ def extract(progress: Optional[Callable[[int, int, str], None]] = None) -> None:
             return
 
         target = runtime_dir()
+        if paths.portable_root() and target.exists() and (
+                target.resolve() != target or
+                (not (target / _STAMP).is_file() and any(target.iterdir()))):
+            raise OSError(f"便携运行环境目录已被其他文件占用，请先检查并备份 {target}")
         staging = target.parent / (".runtime-preparing-%d-%s"
                                    % (os.getpid(), uuid.uuid4().hex))
         staging.mkdir(parents=True, exist_ok=False)
@@ -313,11 +317,7 @@ def bundled_ffprobe() -> str:
 
 
 def default_output_dir() -> Path:
-    """默认输出目录。
-
-    打包版可能从任意位置被双击启动，用相对的 output/ 会把录像丢到莫名其妙的
-    地方（甚至系统目录），所以固定放到用户的「视频」文件夹下。
-    """
+    """打包版按数据存储模式选目录，不依赖双击时的工作目录。"""
     if not is_frozen():
         return Path("output").resolve()
     return paths.recordings_dir()

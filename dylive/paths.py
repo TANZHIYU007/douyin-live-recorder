@@ -14,13 +14,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import APP_NAME
+from . import APP_NAME, storage
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 
 APP_DIR_NAME = APP_NAME
 LEGACY_APP_DIR_NAME = "Lumina"
+location: storage.Storage | None = None
 
 # GUI 版没有控制台，Windows 上直接起子进程会闪一个黑框出来；其他系统没这问题
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
@@ -40,8 +41,8 @@ def set_app_identity() -> None:
         pass
 
 
-def app_data_dir() -> Path:
-    """配置、日志、解压出来的运行时都放这儿，各平台按各自的规矩来。"""
+def user_data_dir() -> Path:
+    """系统用户目录，包括旧版本留下的配置。"""
     if WINDOWS:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     elif MACOS:
@@ -55,6 +56,27 @@ def app_data_dir() -> Path:
     return previous if not current.exists() and previous.is_dir() else current
 
 
+def configure_storage() -> None:
+    """在加载配置、设置日志及解压运行时之前选定目录。"""
+    global location
+    if WINDOWS and getattr(sys, "frozen", False):
+        location = storage.Storage.open(Path(sys.executable).resolve().parent, user_data_dir())
+    else:
+        location = None
+
+
+def app_data_dir() -> Path:
+    return location.root(location.active) if location else user_data_dir()
+
+
+def portable_root() -> Path | None:
+    return location.local if location and location.active == storage.PORTABLE else None
+
+
+def selected_storage() -> str:
+    return location.selected if location else storage.USER
+
+
 def videos_dir() -> Path:
     """系统的「视频」文件夹。macOS 叫「影片」（Movies），不是 Videos。"""
     home = Path.home()
@@ -65,7 +87,16 @@ def videos_dir() -> Path:
     return home
 
 
+def user_recordings_dir() -> Path:
+    return videos_dir() / f"{APP_DIR_NAME}_Recordings"
+
+
 def recordings_dir() -> Path:
+    root = portable_root()
+    return root / storage.RECORDINGS if root else user_recordings_dir()
+
+
+def previous_recordings_dir() -> Path:
     return videos_dir() / f"{APP_DIR_NAME} 录制"
 
 

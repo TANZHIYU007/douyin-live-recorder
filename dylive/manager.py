@@ -188,6 +188,17 @@ class RoomManager:
         with self._lock:
             return list(self._rooms.values())  # dict 保持添加顺序，无需另存一份顺序表
 
+    def configure_browser(self, *, headless: bool, user_data_dir: str) -> None:
+        """仅在空闲时替换浏览器，保留房间对象、主播信息和统计。"""
+        hub = self.hub
+        if (hub.headless, hub.user_data_dir) == (headless, user_data_dir) or self.active_count:
+            return
+        hub.stop()
+        self.hub = BrowserHub(headless=headless, user_data_dir=user_data_dir,
+                              cookie=hub.cookie, proxy=hub.proxy)
+        for entry in self.rooms():
+            entry.hub = self.hub
+
     # -- 批量 -------------------------------------------------------------
 
     def start_all(self) -> int:

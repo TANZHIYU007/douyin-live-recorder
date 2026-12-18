@@ -90,7 +90,7 @@ def test_跟随系统主题实时刷新且保留用户选择(qapp, monitor, monk
     form.cb_preview.setChecked(False)
     monitor.theme_actions["system"].trigger()
     assert monitor.settings.theme == form.theme_mode.currentData() == "system"
-    assert not form.cb_preview.isChecked() and monitor.settings.preview
+    assert not form.cb_preview.isChecked() and not monitor.settings.preview
     assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["theme"] == "system"
     assert theme.current() == "light"
 
@@ -101,7 +101,6 @@ def test_跟随系统主题实时刷新且保留用户选择(qapp, monitor, monk
     assert "当前为深色模式" in monitor.theme_btn.toolTip()
 
     form.theme_mode.setCurrentIndex(form.theme_mode.findData("light"))
-    form.buttons.button(QDialogButtonBox.Ok).click()
     qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
     assert monitor.settings.theme == theme.current() == "light"
     assert monitor.theme_actions["light"].isChecked()
@@ -144,7 +143,6 @@ def test_预览开关独立且房间数据由详情显示(qapp, monitor, monkeyp
         form = monitor.settings_form
         form.cb_preview.setChecked(video)
         form.cb_danmaku_preview.setChecked(danmaku)
-        form.buttons.button(QDialogButtonBox.Ok).click()
         assert monitor.settings_page.isVisible() and qapp.activeModalWidget() is None
         monitor.monitor_btn.click()
         qapp.processEvents()
@@ -162,7 +160,93 @@ def test_预览开关独立且房间数据由详情显示(qapp, monitor, monkeyp
     assert monitor.model.rowCount() == 1
 
 
-def test_少量提示悬停即显示且设置保存失败保留草稿(qapp, monitor, monkeypatch):
+def test_自动保存与按进入时撤销(qapp, monitor, monkeypatch, tmp_path):
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr("dylive.ui.settings.config_path", lambda: cfg)
+    writes = []
+
+    def save():
+        writes.append(monitor.settings.theme)
+        return AppSettings.save(monitor.settings)
+
+    monkeypatch.setattr(monitor.settings, "save", save)
+    monitor.settings_btn.click()
+    form = monitor.settings_form
+    assert not form.findChildren(QDialogButtonBox)
+    assert not monitor.settings_undo.isEnabled()
+    first = form.snapshot()
+    form.cb_preview.click()
+    form.quality.setCurrentIndex(1)
+    form.segment.setValue(5)
+    form.sub_reserve.setValue(58)
+    form.kind_boxes["like"].click()
+    monitor.theme_actions["dark"].trigger()
+    assert monitor.settings_undo.isEnabled() and not form.pv_fps.isEnabled()
+    assert len(writes) == 6
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert not data["preview"] and data["segment_minutes"] == 5
+    assert data["subtitle_reserve"] == 0.58 and data["theme"] == "dark"
+    assert "like" in data["kinds"]
+    monitor.settings.rooms = ["new-room"]
+    monitor.settings.room_profiles["123"] = {"quality": "HD1"}
+    monitor.settings.skipped_update = "v1.8.0"
+    monitor.settings.last_update_check = 123
+    monitor.settings_btn.click()  # 仍在当前页，起点不能被覆盖
+    form.update_link.click()
+    qapp.processEvents()
+    bar = form.section_scroll.verticalScrollBar()
+    top = bar.value()
+    monitor.settings_undo.click()
+    qapp.processEvents()
+    assert not monitor.settings_undo.isEnabled() and len(writes) == 7
+    assert bar.value() == top and form.snapshot() == first
+    assert form.pv_fps.isEnabled() and form.sub_reserve.value() == 40
+    assert theme.current() == form.theme_mode.currentData() == "light"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["rooms"] == ["new-room"] and data["room_profiles"]["123"]["quality"] == "HD1"
+    assert data["skipped_update"] == "v1.8.0" and data["last_update_check"] == 123
+    assert data["preview"] and data["theme"] == "light"
+    form.cb_preview.click()
+    monitor.logs_btn.click()
+    monitor.settings_btn.click()
+    assert not monitor.settings_undo.isEnabled()
+    form.cb_preview.click()
+    monitor.settings_undo.click()
+    assert not form.cb_preview.isChecked() and not monitor.settings.preview
+
+
+def test_手输路径切页前提交且撤销不残留定时器(qapp, monitor, tmp_path):
+    monitor.settings_btn.click()
+    form = monitor.settings_form
+    form.out_edit.setFocus()
+    qapp.processEvents()
+    path = str(tmp_path / "移动 硬盘" / "Recordings")
+    form.out_edit.setText(path)
+    assert monitor.settings_undo.isEnabled()
+    monitor.monitor_btn.click()
+    assert monitor.settings.out_dir == path
+    monitor.settings_btn.click()
+    form.out_edit.setFocus()
+    form.out_edit.setText(path + "_other")
+    monitor.settings_undo.click()
+    QTest.qWait(520)
+    assert form.out_edit.text() == monitor.settings.out_dir == path
+    assert not monitor.settings_undo.isEnabled()
+
+
+def test_保存失败不会把已经生效的修改一起丢掉(monitor, monkeypatch):
+    monitor.settings_btn.click()
+    form = monitor.settings_form
+    form.cb_preview.click()
+    monkeypatch.setattr(monitor.settings, "save", lambda: False)
+    form.cb_ask_on_close.click()
+    assert monitor.settings.ask_on_close and not form.close_action.isEnabled()
+    monitor.settings_undo.click()
+    assert monitor.settings_undo.isEnabled() and not form.cb_preview.isChecked()
+    assert not monitor.settings.preview
+
+
+def test_少量提示悬停即显示且自动保存失败恢复原值(qapp, monitor, monkeypatch):
     assert not any(badge.isVisible() for badge in monitor.findChildren(HelpBadge))
     monitor.settings_btn.click()
     form = monitor.settings_form
@@ -177,11 +261,11 @@ def test_少量提示悬停即显示且设置保存失败保留草稿(qapp, moni
     QToolTip.hideText()
 
     before = monitor.settings.preview
-    form.cb_preview.setChecked(not before)
     monkeypatch.setattr(monitor.settings, "save", lambda: False)
-    form.buttons.button(QDialogButtonBox.Ok).click()
-    assert monitor.settings.preview == before and form.cb_preview.isChecked() != before
-    assert "保存失败" in form.status.text()
+    form.cb_preview.setChecked(not before)
+    assert monitor.settings.preview == form.cb_preview.isChecked() == before
+    assert "保存失败" in monitor.settings_status.text()
+    assert not monitor.settings_undo.isEnabled()
 
 
 def test_日志栏目按房间号筛选同名主播(qapp, monitor):
@@ -249,7 +333,6 @@ def test_关闭询问关闭后使用设置中的动作(qapp, monitor, monkeypatc
     form = monitor.settings_form
     form.cb_ask_on_close.setChecked(False)
     form.close_action.setCurrentIndex(form.close_action.findData("minimize"))
-    form.buttons.button(QDialogButtonBox.Ok).click()
     assert not monitor.settings.ask_on_close and monitor.settings.close_action == "minimize"
 
     monkeypatch.setattr("dylive.ui.window.CloseDialog", lambda *_args: pytest.fail("不该出现询问窗口"))

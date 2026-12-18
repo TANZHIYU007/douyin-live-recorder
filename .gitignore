@@ -5,6 +5,7 @@ dist/
 *.spec
 
 # 录制输出
+StreamRec_Data/
 output/
 *.mp4
 *.flv

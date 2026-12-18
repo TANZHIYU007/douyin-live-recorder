@@ -28,7 +28,8 @@ from dylive.writers import JsonlWriter, Writer, WriterGroup, XmlWriter
     ("主播\\标题", "主播_标题"),
     ("换\n行\t制表", "换_行_制表"),
     ("  前后空格  ", "前后空格"),
-    ("多个    空格", "多个 空格"),
+    ("多个    空格", "多个_空格"),
+    ("  Stream　Rec / 直播 01 ", "Stream_Rec_直播_01"),
     ("...前后点...", "前后点"),
 ])
 def test_safe_name(raw, expect):

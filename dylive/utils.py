@@ -15,7 +15,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # 反斜杠也必须洗掉：Windows 上它是路径分隔符，留着会让录像落到一层
 # 子目录里去，而找产出文件是按「同目录 + 前缀」匹配的 —— 文件找不着，
 # 弹幕字幕就会一声不响地什么都没做。
-_ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_ILLEGAL = re.compile(r'[\\/:*?"<>|\s]+')
 
 
 def setup_console() -> None:
@@ -95,9 +95,8 @@ def quiet_noisy_loggers() -> None:
 
 
 def safe_name(text: str, limit: int = 60) -> str:
-    """把直播间标题变成能落盘的文件名片段。"""
-    text = _ILLEGAL.sub("_", (text or "").strip())
-    text = re.sub(r"\s+", " ", text).strip(" ._")
+    """主播目录和录像名中的连续空白、路径分隔符等统一用下划线代替。"""
+    text = _ILLEGAL.sub("_", text or "").strip("._")
     return text[:limit] or "untitled"
 
 

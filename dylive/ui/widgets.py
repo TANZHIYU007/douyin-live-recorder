@@ -70,10 +70,11 @@ def set_pill(label: QLabel, state: str) -> None:
 
 
 class ElidedLabel(QLabel):
-    """一行动态文本。窄窗口中省略尾部，完整内容留给提示和辅助功能。"""
+    """一行动态文本。窄窗口中可省略中间或尾部，保留完整文本供复制和提示。"""
 
-    def __init__(self, text: str = ""):
+    def __init__(self, text: str = "", *, elide=Qt.ElideRight):
         super().__init__(text)
+        self._elide = elide
         self.setTextFormat(Qt.PlainText)
         self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
@@ -91,7 +92,7 @@ class ElidedLabel(QLabel):
             return
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(rect, self.alignment(), metrics.elidedText(text, Qt.ElideRight, rect.width()))
+        painter.drawText(rect, self.alignment(), metrics.elidedText(text, self._elide, rect.width()))
 
 
 class HelpBadge(QWidget):

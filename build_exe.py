@@ -9,7 +9,7 @@
 
 第二步是关键。如果把浏览器交给 PyInstaller 打包，单文件模式每次启动都要把
 四百多 MB、几百个文件解压到临时目录，冷启动要几十秒。追加在尾部的话
-PyInstaller 不认识这段数据、不会碰它，程序首次运行自己解压到用户目录，
+PyInstaller 不认识这段数据、不会碰它，程序首次运行自己解压到数据目录，
 之后每次启动只解压 Qt 那一小部分。
 
 产物：dist/StreamRec-Lite.exe 和 dist/StreamRec-Full.exe
@@ -30,7 +30,7 @@ import uuid
 import zipfile
 from pathlib import Path, PureWindowsPath
 
-from dylive import APP_NAME, __version__, runtime
+from dylive import APP_NAME, __version__, runtime, storage
 from dylive.runtime import MAGIC
 from dylive.utils import human_size as human
 
@@ -397,6 +397,11 @@ def verify(exe: Path) -> None:
 def smoke_test(exe: Path, full: bool = True) -> None:
     """按用户实际启动路径验证 Qt 界面；完整包再检查所有内置工具。"""
     with tempfile.TemporaryDirectory(prefix="streamrec-build-smoke-") as tmp:
+        # 同时隔离程序和用户目录，避免自检读写 dist 中已有的便携数据。
+        program = Path(tmp) / "便携 测试"
+        program.mkdir()
+        exe = Path(shutil.copyfile(exe, program / exe.name))
+        data = program / storage.FOLDER
         env = os.environ.copy()
         env["LOCALAPPDATA"] = tmp
         env["APPDATA"] = str(Path(tmp) / "Roaming")
@@ -421,7 +426,7 @@ def smoke_test(exe: Path, full: bool = True) -> None:
             except subprocess.TimeoutExpired as exc:
                 raise SystemExit("成品自检超时（%s）" % label) from exc
             if proc.returncode != 0:
-                crash = Path(tmp) / APP_NAME / "crash.log"
+                crash = data / "crash.log"
                 detail = ""
                 if label == "Qt 界面启动" and gui_report.is_file():
                     detail += "\nQt 交互报告：\n" + gui_report.read_text(
@@ -429,7 +434,7 @@ def smoke_test(exe: Path, full: bool = True) -> None:
                 if crash.is_file():
                     detail += "\n崩溃日志：\n" + crash.read_text(
                         encoding="utf-8", errors="replace")[-4000:]
-                report = Path(tmp) / APP_NAME / "selftest.txt"
+                report = data / "selftest.txt"
                 if report.is_file():
                     detail += "\n环境报告：\n" + report.read_text(encoding="utf-8", errors="replace")[-4000:]
                 raise SystemExit("成品自检失败（%s），退出码 %d%s"
@@ -438,6 +443,10 @@ def smoke_test(exe: Path, full: bool = True) -> None:
                 if not gui_report.is_file():
                     raise SystemExit("成品自检失败：Qt 交互报告没有生成")
                 log("Qt 交互报告：\n" + gui_report.read_text(encoding="utf-8").rstrip())
+                if not ((data / "config.json").is_file() and (data / "logs").is_dir()
+                        and (data / storage.RECORDINGS).is_dir()):
+                    raise SystemExit("成品自检失败：便携配置、日志或录像目录没有生成")
+                log("便携存储自检通过：配置、日志和录像目录均位于程序旁")
         log("成品自检全部通过")
 
 
@@ -491,7 +500,7 @@ def main() -> int:
     log("=" * 56)
     log("完整版：%s（%s）" % (exe, human(exe.stat().st_size)))
     log("轻量版：%s（%s）" % (lite, human(lite.stat().st_size)))
-    log("首次运行会解压内置运行时到用户数据目录的 runtime 子目录")
+    log("首次运行会解压内置运行时到当前数据目录的 runtime 子目录")
     return 0
 
 

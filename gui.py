@@ -99,6 +99,11 @@ def _run_selftest_headless(*, offline: bool = False) -> int:
 def main() -> int:
     sys.excepthook = _on_uncaught
     try:
+        if sys.argv[1:2] == ["--apply-update"]:
+            from dylive.update_install import run_helper
+            return run_helper(sys.argv[2:])
+        from dylive import paths
+        paths.configure_storage()
         if "--selftest-headless" in sys.argv:
             return _run_selftest_headless(offline="--offline" in sys.argv)
         if "--selftest" in sys.argv:

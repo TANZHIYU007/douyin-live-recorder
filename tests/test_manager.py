@@ -20,6 +20,21 @@ def test_rooms_keep_insertion_order_without_duplicate_state():
     rooms.remove("missing")
 
 
+def test_browser_change_waits_until_idle_and_preserves_room(monkeypatch):
+    rooms = manager.RoomManager(lambda rid: Options(target=rid))
+    original = rooms.hub
+    entry = rooms.add("123")
+    entry.totals["chat"] = 17
+    with monkeypatch.context() as mp:
+        mp.setattr(manager.Room, "active", property(lambda _: True))
+        rooms.configure_browser(headless=False, user_data_dir="chrome-data")
+        assert rooms.hub is original
+    rooms.configure_browser(headless=False, user_data_dir="chrome-data")
+    assert entry is rooms.get("123") and entry.totals["chat"] == 17
+    assert entry.hub is rooms.hub and entry.hub is not original
+    assert not entry.hub.headless and entry.hub.user_data_dir == "chrome-data"
+
+
 def test_buffer_remains_bounded_and_drains_in_order():
     buffer = manager.RoomBuffer(limit=3)
     for item in range(5):

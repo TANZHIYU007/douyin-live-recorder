@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QScrollArea
+from PySide6.QtWidgets import QApplication, QScrollArea
 
 from .chrome import CloseDialog
 
@@ -105,6 +105,17 @@ def exercise(window) -> list[str]:
            "设置标题与直播监测对齐", steps)
     scroll = form.findChild(QScrollArea)
     _check(scroll is not None, "设置内容可以滚动", steps)
+    form.update_link.click()
+    app.processEvents()
+    _check(form.update_card.check.isEnabled() and not form.update_card.details.isVisible(),
+           "关于与更新默认收起，手动检查可用", steps)
+    auto = form.cb_auto_update.isChecked()
+    form.cb_auto_update.click()
+    _check(form.cb_auto_update.isChecked() != auto and window.settings.auto_check_updates != auto,
+           "切换自动检查更新会立即保存", steps)
+    QTest.mouseClick(window.settings_undo, Qt.LeftButton)
+    _check(form.cb_auto_update.isChecked() == window.settings.auto_check_updates == auto
+           and not window.settings_undo.isEnabled(), "可撤销本次设置修改", steps)
     scroll.ensureWidgetVisible(form.cb_preview, 20, 20)
     app.processEvents()
     was_video = form.cb_preview.isChecked()
@@ -165,6 +176,10 @@ def exercise(window) -> list[str]:
         _check(not form.cb_tray.isChecked(), "托盘开关可操作", steps)
         _check(not form.cb_notify.isEnabled(), "关闭托盘会禁用托盘通知", steps)
 
+    QTest.mouseClick(window.settings_undo, Qt.LeftButton)
+    _check(window.settings.preview == was_video and window.settings.danmaku_preview == was_chat,
+           "撤销时预览与弹幕开关同时恢复", steps)
+    form.cb_preview.click()
     QTest.mouseClick(window.library_btn, Qt.LeftButton)
     app.processEvents()
     library = window.library_page
@@ -178,9 +193,13 @@ def exercise(window) -> list[str]:
         QTest.mouseClick(tabs.tabBar(), Qt.LeftButton, pos=tabs.tabBar().tabRect(index).center())
         _check(tabs.currentIndex() == index, "录像库标签页 %d 可点击" % (index + 1), steps)
     QTest.mouseClick(window.settings_btn, Qt.LeftButton)
-    _check(form.isVisible() and form.cb_preview.isChecked() != was_video, "页面切换后保留设置草稿", steps)
-    form.buttons.button(QDialogButtonBox.Cancel).click()
-    _check(window.settings_form.cb_preview.isChecked() == was_video, "可撤销设置草稿", steps)
+    _check(form.isVisible() and window.settings.preview == form.cb_preview.isChecked() != was_video
+           and not window.settings_undo.isEnabled(), "再次进入设置以已保存的选项为准", steps)
+    form.cb_preview.click()
+    QTest.mouseClick(window.settings_undo, Qt.LeftButton)
+    _check(window.settings.preview == form.cb_preview.isChecked() != was_video,
+           "撤销只恢复本次进入时的设置", steps)
+    form.cb_preview.click()
     QTest.mouseClick(window.monitor_btn, Qt.LeftButton)
 
     _exercise_recording_features(app, steps)
